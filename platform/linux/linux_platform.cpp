@@ -864,6 +864,7 @@ namespace
 							LayerShellQt::Window::AnchorBottom |
 							LayerShellQt::Window::AnchorLeft |
 							LayerShellQt::Window::AnchorRight);
+						lsw->setDesiredSize(QSize(0, 0));
 						lsw->setMargins(QMargins(0, 0, 0, 0));
 						lsw->setExclusiveZone(-1);
 						lsw->setKeyboardInteractivity(LayerShellQt::Window::KeyboardInteractivityNone);
@@ -905,8 +906,23 @@ namespace
 		}
 
 	protected:
+		void resizeEvent(QResizeEvent* ev) override
+		{
+			QWidget::resizeEvent(ev);
+			if (isVisible() && width() > 0 && height() > 0 &&
+				(frame_.width() != width() || frame_.height() != height()))
+			{
+				renderNow();
+			}
+		}
+
 		void paintEvent(QPaintEvent*) override
 		{
+			if (width() > 0 && height() > 0 &&
+				(frame_.width() != width() || frame_.height() != height()))
+			{
+				renderNow();
+			}
 			if (frame_.isNull())
 				return;
 			QPainter p(this);

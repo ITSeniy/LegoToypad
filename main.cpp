@@ -9256,9 +9256,12 @@ void UpdateInputOwnership(HWND window);
 	bool g_peekPrevControllerHeld = false;
 	bool g_peekPrevKeyboardHeld = false;
 	// Screen-space geometry of the seven pads for the monitor/game viewport the HUD is
-	// currently spread across; rebuilt on every show, so a resolution change
-	// or a move to another monitor is picked up automatically.
+	// currently spread across; rebuilt on every show (and automatically if the compositor
+	// resizes the overlay to another monitor/aspect ratio, e.g. Wayland LayerShellQt).
 	std::array<RECT, 7> g_peekCells{};
+	int g_peekCellsWidth = 0;
+	int g_peekCellsHeight = 0;
+	size_t g_peekCellsSizeChoice = static_cast<size_t>(-1);
 
 	bool PeekTapActive()
 	{
@@ -9509,6 +9512,14 @@ void UpdateInputOwnership(HWND window);
 	{
 		if (!bits || width <= 0 || height <= 0)
 			return;
+		if (g_peekCellsWidth != width || g_peekCellsHeight != height ||
+			g_peekCellsSizeChoice != g_app.peekSizeChoice)
+		{
+			g_peekCells = ComputePeekCells(width, height);
+			g_peekCellsWidth = width;
+			g_peekCellsHeight = height;
+			g_peekCellsSizeChoice = g_app.peekSizeChoice;
+		}
 		std::memset(bits, 0, static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
 
 		Gdiplus::Bitmap frame(width, height, width * 4, PixelFormat32bppPARGB, bits);
@@ -9888,6 +9899,9 @@ void UpdateInputOwnership(HWND window);
 			return;
 
 		g_peekCells = ComputePeekCells(width, height);
+		g_peekCellsWidth = width;
+		g_peekCellsHeight = height;
+		g_peekCellsSizeChoice = g_app.peekSizeChoice;
 		SetWindowPos(g_peekWindow, HWND_TOPMOST, bounds.left, bounds.top,
 			width, height, SWP_NOACTIVATE);
 
@@ -9916,6 +9930,9 @@ void UpdateInputOwnership(HWND window);
 		if (width > 0 && height > 0)
 		{
 			g_peekCells = ComputePeekCells(width, height);
+			g_peekCellsWidth = width;
+			g_peekCellsHeight = height;
+			g_peekCellsSizeChoice = g_app.peekSizeChoice;
 			LinuxRepaintPeekWindowNow();
 		}
 		else
