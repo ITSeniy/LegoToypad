@@ -26,5 +26,26 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: LegoToypad
+          name: LegoToypad-Windows
           path: build/Release/LegoToypad.exe
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config python3 qt6-base-dev libsdl2-dev libx11-dev libxext-dev liblayershellqtinterface-dev
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LegoToypad-Linux
+          path: build/LegoToypad

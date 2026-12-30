@@ -1,3 +1,4 @@
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
@@ -6,6 +7,12 @@
 #include <shellapi.h>
 #include <mmsystem.h>
 #include <gdiplus.h>
+#else
+#include "platform/linux/win_compat.h"
+#include "platform/linux/gdiplus_qt.h"
+#include "platform/linux/linux_platform.h"
+#include <condition_variable>
+#endif
 #include <SDL.h>
 
 #include <algorithm>
@@ -34,10 +41,12 @@
 
 #include "GeneratedAssetTable.h"
 
+#ifdef _WIN32
 #pragma comment(lib, "ws2_32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "gdiplus.lib")
 #pragma comment(lib, "iphlpapi.lib")
+#endif
 
 namespace
 {
@@ -1126,7 +1135,13 @@ bool swapConfirmBackButtons = false;
 		int b = 0; // bin resource id for Load and FavoriteToggle; destination slot for Move
 		std::string result; // JSON response body, written on the UI thread
 		bool ok = false;
+#ifdef _WIN32
 		HANDLE done = nullptr;
+#else
+		std::mutex doneMutex;
+		std::condition_variable doneCv;
+		bool finished = false;
+#endif
 	};
 
 	std::atomic<bool> g_webRunning{false};
@@ -1170,6 +1185,7 @@ void UpdateInputOwnership(HWND window);
 	void CancelKeyCapture();
 	std::wstring KeyLabel(KeyAction action);
 	HWND FindPcPortWindow();
+	bool IsPcPortRunning();
 	HWND FindRecompiledWindow();
 	bool IsRecompiledRunning();
 	bool IsPeekInteractive();
@@ -1178,7 +1194,6 @@ void UpdateInputOwnership(HWND window);
 	std::wstring DescribeSneakPeekMode();
 	std::vector<uint8_t> LoadFileBytes(const std::filesystem::path& path);
 	std::wstring EntryDisplayName(const RosterEntry& entry);
-
 	void BuildTagIdLookup();
 	bool SyncPadStateFromPort();
 	void ResetSettingsToDefaults();
@@ -1284,7 +1299,9 @@ void UpdateInputOwnership(HWND window);
 	struct AssetImage
 	{
 		Gdiplus::Bitmap* bitmap = nullptr;
+#ifdef _WIN32
 		IStream* stream = nullptr;
+#endif
 	};
 
 	std::map<int, AssetImage> g_assetImages;
@@ -1302,6 +1319,7 @@ void UpdateInputOwnership(HWND window);
 	// by the module; the pointer stays valid for the app's lifetime.
 	const uint8_t* GetResourceBytes(int resId, DWORD& sizeOut)
 	{
+#ifdef _WIN32
 		const HRSRC resource = FindResourceW(nullptr, MAKEINTRESOURCEW(resId), RT_RCDATA);
 		if (!resource)
 			return nullptr;
@@ -1310,6 +1328,12 @@ void UpdateInputOwnership(HWND window);
 			return nullptr;
 		sizeOut = SizeofResource(nullptr, resource);
 		return static_cast<const uint8_t*>(LockResource(loaded));
+#else
+		size_t sz = 0;
+		const uint8_t* data = LinuxGetEmbeddedResource(resId, sz);
+		sizeOut = static_cast<DWORD>(sz);
+		return data;
+#endif
 	}
 
 	std::vector<uint8_t> LoadResourceBytes(int resId)
@@ -1365,6 +1389,7 @@ void UpdateInputOwnership(HWND window);
 		if (!data || size == 0)
 			return nullptr;
 
+#ifdef _WIN32
 		// CreateStreamOnHGlobal requires a GlobalAlloc handle, so the
 		// payload is staged into one (transient; freed when the stream is
 		// released).
@@ -1400,6 +1425,18 @@ void UpdateInputOwnership(HWND window);
 		entry.stream = stream;
 		g_assetImages[resId] = entry;
 		return bitmap;
+#else
+		Gdiplus::Bitmap* bitmap = Gdiplus::Bitmap::FromMemory(data, static_cast<size_t>(size));
+		if (!bitmap || bitmap->GetLastStatus() != Gdiplus::Ok)
+		{
+			delete bitmap;
+			return nullptr;
+		}
+		AssetImage entry;
+		entry.bitmap = bitmap;
+		g_assetImages[resId] = entry;
+		return bitmap;
+#endif
 	}
 
 	void ReleaseAssetImages()
@@ -1407,7 +1444,9 @@ void UpdateInputOwnership(HWND window);
 		for (auto& [id, entry] : g_assetImages)
 		{
 			delete entry.bitmap;
+#ifdef _WIN32
 			entry.stream->Release();
+#endif
 		}
 		g_assetImages.clear();
 	}
@@ -1556,8 +1595,12 @@ void UpdateInputOwnership(HWND window);
 		const std::vector<uint8_t>* wav = GetSoundBytes(resourceId, g_app.soundVolume);
 		if (!wav || wav->empty())
 			return;
+#ifdef _WIN32
 		PlaySoundW(reinterpret_cast<LPCWSTR>(wav->data()), nullptr,
 			SND_MEMORY | SND_ASYNC | SND_NODEFAULT | SND_NOWAIT);
+#else
+		LinuxPlayWavBytes(wav->data(), wav->size());
+#endif
 	}
 
 	void PlayNavigateSound()
@@ -1586,7 +1629,11 @@ void UpdateInputOwnership(HWND window);
 
 	void StopUiSounds()
 	{
+#ifdef _WIN32
 		PlaySoundW(nullptr, nullptr, SND_PURGE);
+#else
+		LinuxStopAudio();
+#endif
 	}
 
 	// ---------------------------------------------------------------------
@@ -3290,9 +3337,13 @@ void UpdateInputOwnership(HWND window);
 
 	std::filesystem::path GetExecutableDirectory()
 	{
+#ifdef _WIN32
 		std::array<wchar_t, 32768> path{};
 		const DWORD length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
 		return length == 0 ? std::filesystem::current_path() : std::filesystem::path(path.data()).parent_path();
+#else
+		return LinuxGetDataDirectory();
+#endif
 	}
 
 	// Loads the embedded UI font (Compacta Regular) into memory - no temp file,
@@ -3305,11 +3356,13 @@ void UpdateInputOwnership(HWND window);
 		if (!bytes || size == 0)
 			return;
 
+#ifdef _WIN32
 		// GDI registration of the read-only resource payload.
 		DWORD fontsAdded = 0;
 		g_gdiFont = AddFontMemResourceEx(const_cast<uint8_t*>(bytes), size, nullptr, &fontsAdded);
 		if (fontsAdded == 0)
 			g_gdiFont = nullptr;
+#endif
 
 		// GDI+ registration of the same bytes.
 		g_privateFonts.AddMemoryFont(bytes, static_cast<INT>(size));
@@ -3338,11 +3391,13 @@ void UpdateInputOwnership(HWND window);
 
 	void UnloadUIFont()
 	{
+#ifdef _WIN32
 		if (g_gdiFont)
 		{
 			RemoveFontMemResourceEx(g_gdiFont);
 			g_gdiFont = nullptr;
 		}
+#endif
 		if (g_uiFontFamilyStorage)
 		{
 			delete[] g_uiFontFamilyStorage;
@@ -3538,6 +3593,7 @@ void UpdateInputOwnership(HWND window);
 		if (modifiers & MOD_WIN)
 			result += L"Win + ";
 
+#ifdef _WIN32
 		UINT scanCode = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
 		LONG lParamValue = static_cast<LONG>(scanCode << 16);
 		switch (vk)
@@ -3556,6 +3612,9 @@ void UpdateInputOwnership(HWND window);
 			result += buffer.data();
 		else
 			result += L"(none)";
+#else
+		result += LinuxVirtualKeyName(vk);
+#endif
 		return result;
 	}
 
@@ -4270,6 +4329,7 @@ void UpdateInputOwnership(HWND window);
 	// ordinary blocking send()/recv() exactly as they did before.
 	bool ConnectWithTimeout(SOCKET socket, const sockaddr_in& address, int timeoutMs)
 	{
+#ifdef _WIN32
 		u_long nonBlocking = 1;
 		ioctlsocket(socket, FIONBIO, &nonBlocking);
 
@@ -4293,6 +4353,22 @@ void UpdateInputOwnership(HWND window);
 		u_long blocking = 0;
 		ioctlsocket(socket, FIONBIO, &blocking);
 		return connected;
+#else
+		LinuxSetSocketNonBlocking(socket, true);
+		bool connected = ::connect(socket, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0;
+		if (!connected && errno == EINPROGRESS)
+		{
+			if (LinuxSelectSocketWrite(socket, timeoutMs) > 0)
+			{
+				int socketError = 0;
+				socklen_t socketErrorLen = sizeof(socketError);
+				connected = ::getsockopt(socket, SOL_SOCKET, SO_ERROR,
+					&socketError, &socketErrorLen) == 0 && socketError == 0;
+			}
+		}
+		LinuxSetSocketNonBlocking(socket, false);
+		return connected;
+#endif
 	}
 
 	// Persistent keep-alive socket for user commands when talking to lego-dimensions-pc,
@@ -4316,12 +4392,16 @@ void UpdateInputOwnership(HWND window);
 		SOCKET clientSocket = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 		if (clientSocket == INVALID_SOCKET)
 			return false;
-		BOOL nodelay = TRUE;
+		int nodelay = 1;
 		setsockopt(clientSocket, IPPROTO_TCP, TCP_NODELAY,
 			reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
+#ifdef _WIN32
 		DWORD recvTimeout = static_cast<DWORD>(timeoutMs);
 		setsockopt(clientSocket, SOL_SOCKET, SO_RCVTIMEO,
 			reinterpret_cast<const char*>(&recvTimeout), sizeof(recvTimeout));
+#else
+		LinuxSetSocketRecvTimeoutMs(clientSocket, timeoutMs);
+#endif
 		sockaddr_in address{};
 		address.sin_family = AF_INET;
 		address.sin_port = htons(g_app.port);
@@ -4355,7 +4435,7 @@ void UpdateInputOwnership(HWND window);
 	// Caller must already hold g_socketMutex.
 	bool SendToypadMessageLocked(const uint8_t* data, size_t length, std::wstring& errorOut)
 	{
-		const bool keepAlive = FindPcPortWindow() != nullptr || g_pcPortProtocolDetected.load(std::memory_order_relaxed);
+		const bool keepAlive = IsPcPortRunning() || g_pcPortProtocolDetected.load(std::memory_order_relaxed);
 		if (keepAlive)
 		{
 			for (int attempt = 0; attempt < 2; ++attempt)
@@ -4382,7 +4462,7 @@ void UpdateInputOwnership(HWND window);
 			return false;
 		}
 
-		BOOL nodelay = TRUE;
+		int nodelay = 1;
 		setsockopt(clientSocket, IPPROTO_TCP, TCP_NODELAY,
 			reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
 		sockaddr_in address{};
@@ -4918,7 +4998,7 @@ void UpdateInputOwnership(HWND window);
 		const PadSlot sourceSlot = g_app.padState[sourceIndex];
 		const PadSlot destSlot = g_app.padState[destIndex];
 		const bool atomicSwap = destIndex != sourceIndex && destSlot.occupied &&
-			(FindPcPortWindow() != nullptr || g_pcPortProtocolDetected.load(std::memory_order_relaxed));
+			(IsPcPortRunning() || g_pcPortProtocolDetected.load(std::memory_order_relaxed));
 
 		std::wstring error;
 		const bool sent = atomicSwap
@@ -6722,11 +6802,16 @@ void UpdateInputOwnership(HWND window);
 	bool g_nativeNonActivatingMode = false;
 	DWORD g_lastToggleTick = 0;
 	bool g_selectWaitRelease = false;
+#ifdef _WIN32
 	HANDLE g_parentProcessHandle = nullptr;
+#else
+	int g_parentPid = 0;
+#endif
 
 	void UpdateInputOwnership(HWND window)
 	{
 		const bool ownsInput = g_app.overlayVisible || IsPeekQuickSwapOwningInput();
+#ifdef _WIN32
 		if (g_inputOwnershipEvent)
 		{
 			if (ownsInput)
@@ -6742,6 +6827,10 @@ void UpdateInputOwnership(HWND window);
 			else
 				RemovePropW(window, kInputOwnerProperty);
 		}
+#else
+		(void)window;
+		LinuxSetInputOwnership(ownsInput);
+#endif
 	}
 
 	// Windows normally refuses SetForegroundWindow() calls that don't originate
@@ -6750,6 +6839,7 @@ void UpdateInputOwnership(HWND window);
 	// current foreground thread's queue is the standard workaround.
 	void ForceForegroundWindow(HWND target)
 	{
+#ifdef _WIN32
 		if (!target || !IsWindow(target))
 			return;
 
@@ -6794,6 +6884,10 @@ void UpdateInputOwnership(HWND window);
 		if (GetWindowThreadProcessId(target, nullptr) == GetCurrentThreadId() &&
 			GetForegroundWindow() == target)
 			SetFocus(target);
+#else
+		if (target == g_mainWindow)
+			LinuxFocusMainWindow();
+#endif
 	}
 
 	// Ticks left in which a freshly shown overlay keeps asking for the
@@ -6820,6 +6914,7 @@ void UpdateInputOwnership(HWND window);
 	// when the picker was opened (a second monitor, the tray, a browser).
 	// Without it running, the picker behaves exactly as before.
 
+#ifdef _WIN32
 	struct RecompiledSearch
 	{
 		HWND found = nullptr;
@@ -6831,6 +6926,11 @@ void UpdateInputOwnership(HWND window);
 		if (w && IsWindowVisible(w))
 			return w;
 		return nullptr;
+	}
+
+	bool IsPcPortRunning()
+	{
+		return FindPcPortWindow() != nullptr;
 	}
 
 	bool IsRecompiledProcess(DWORD pid)
@@ -6901,9 +7001,16 @@ void UpdateInputOwnership(HWND window);
 			return g_app.previousForegroundWindow;
 		return nullptr;
 	}
+#else
+	HWND FindPcPortWindow() { return nullptr; }
+	bool IsPcPortRunning() { return LinuxIsPcPortRunning(); }
+	HWND FindRecompiledWindow() { return nullptr; }
+	bool IsRecompiledRunning() { return LinuxIsRecompiledRunning(); }
+#endif
 
 	void PositionOverlayWindow(HWND window)
 	{
+#ifdef _WIN32
 		HWND reference = (g_app.previousForegroundWindow && IsWindow(g_app.previousForegroundWindow))
 			? g_app.previousForegroundWindow
 			: window;
@@ -6934,15 +7041,6 @@ void UpdateInputOwnership(HWND window);
 			}
 		}
 
-		// A draggable overlay comes back exactly where it was dropped, but
-		// only if enough of it would still be reachable there. A monitor
-		// that has been unplugged since, a resolution change, or a drag that
-		// pushed it nearly off the edge would otherwise leave it somewhere
-		// the mouse can't grab it again - and the Settings row that turns
-		// dragging back off lives inside that same window. So the remembered
-		// spot is nudged back onto its monitor when too little of it shows,
-		// and dropped entirely (falling through to centred) when it lands on
-		// no monitor at all.
 		if (g_app.windowDraggable && g_app.hasSavedWindowPos)
 		{
 			const RECT remembered{g_app.savedWindowX, g_app.savedWindowY,
@@ -6953,8 +7051,6 @@ void UpdateInputOwnership(HWND window);
 				savedInfo.cbSize = sizeof(savedInfo);
 				if (GetMonitorInfoW(savedMonitor, &savedInfo))
 				{
-					// Grab-handle margin: this much of the window has to stay
-					// on that monitor in both axes.
 					constexpr int kMinVisible = 160;
 					x = std::clamp(g_app.savedWindowX,
 						static_cast<int>(savedInfo.rcMonitor.left) - (overlayWidth - kMinVisible),
@@ -6971,6 +7067,13 @@ void UpdateInputOwnership(HWND window);
 			}
 		}
 		SetWindowPos(window, HWND_TOPMOST, x, y, overlayWidth, overlayHeight, SWP_NOACTIVATE);
+#else
+		(void)window;
+		const int scaledRadius = std::max(4, (kWindowCornerRadius * g_app.windowScalePercent + 50) / 100);
+		LinuxPositionMainWindow(ScaledOverlayWidth(), ScaledOverlayHeight(),
+			g_app.windowDraggable, g_app.hasSavedWindowPos, g_app.savedWindowX, g_app.savedWindowY,
+			scaledRadius);
+#endif
 	}
 
 	void ShowOverlay(HWND window)
@@ -6990,6 +7093,7 @@ void UpdateInputOwnership(HWND window);
 			return;
 		}
 
+#ifdef _WIN32
 		const HWND currentForeground = GetForegroundWindow();
 		const HWND pcPort = FindPcPortWindow();
 		if (pcPort)
@@ -6998,6 +7102,7 @@ void UpdateInputOwnership(HWND window);
 			g_app.previousForegroundWindow = recompiled; // also centres the picker on the game's monitor
 		else if (currentForeground && currentForeground != window)
 			g_app.previousForegroundWindow = currentForeground;
+#endif
 
 		// Two views of the same seven pads on screen at once reads as a bug,
 		// and the picker's own pads are the richer one, so the HUD goes now
@@ -7005,7 +7110,7 @@ void UpdateInputOwnership(HWND window);
 		HidePeekWindow(true);
 
 		// Sync live portal state from lego-dimensions-pc (restored portal.json figures, etc.).
-		if (pcPort || g_pcPortProtocolDetected.load(std::memory_order_relaxed))
+		if (IsPcPortRunning() || g_pcPortProtocolDetected.load(std::memory_order_relaxed))
 			SyncPadStateFromPort();
 
 		PositionOverlayWindow(window);
@@ -7016,7 +7121,7 @@ void UpdateInputOwnership(HWND window);
 		g_overlayHiding = false;
 		g_tickIntervalMs.store(kTickIntervalVisibleMs, std::memory_order_relaxed);
 		g_lastToggleTick = GetTickCount();
-
+#ifdef _WIN32
 		// When lego_dimensions.exe is running and in front, stay non-activating so the
 		// game never loses foreground focus (zero fullscreen flicker, zero Alt hacks).
 		g_nativeNonActivatingMode = (pcPort != nullptr && (!currentForeground || currentForeground == pcPort));
@@ -7030,7 +7135,7 @@ void UpdateInputOwnership(HWND window);
 		{
 			SetWindowLongPtrW(window, GWL_EXSTYLE, exStyle & ~WS_EX_NOACTIVATE);
 		}
-
+#endif
 		// The very first frame has to be the faded-in one, so the fade is
 		// armed before the window is shown - otherwise ShowWindow presents
 		// the previous frame at full alpha for a beat.
@@ -7041,6 +7146,7 @@ void UpdateInputOwnership(HWND window);
 		if (g_screenFadeStart == 0)
 			g_screenFadeStart = 1;
 		UpdateInputOwnership(window);
+#ifdef _WIN32
 		Paint(window);
 		if (g_nativeNonActivatingMode)
 		{
@@ -7060,6 +7166,15 @@ void UpdateInputOwnership(HWND window);
 			g_focusRetryTicks = 30; // ~0.5 s at the visible tick rate
 		}
 		InvalidateRect(window, nullptr, FALSE);
+#else
+		const int scaledRadius = std::max(4, (kWindowCornerRadius * g_app.windowScalePercent + 50) / 100);
+		LinuxShowMainWindow(ScaledOverlayWidth(), ScaledOverlayHeight(),
+			g_app.windowDraggable, g_app.hasSavedWindowPos, g_app.savedWindowX, g_app.savedWindowY,
+			scaledRadius);
+		g_returnFocusOnHide = true;
+		g_hadFocusSinceShow = LinuxIsMainWindowFocused();
+		g_focusRetryTicks = 10;
+#endif
 	}
 
 	// Asks the overlay to go away. It does not vanish here: the window fades
@@ -7087,6 +7202,7 @@ void UpdateInputOwnership(HWND window);
 		g_overlayHiding = false;
 		const bool wasNativeNonActivating = g_nativeNonActivatingMode;
 		g_nativeNonActivatingMode = false;
+#ifdef _WIN32
 		if (wasNativeNonActivating)
 		{
 			ShowWindow(window, SW_HIDE);
@@ -7099,11 +7215,6 @@ void UpdateInputOwnership(HWND window);
 			g_returnFocusOnHide = true;
 			return;
 		}
-		// Focus goes to the game BEFORE the picker hides. While the picker
-		// is still the foreground window this process is allowed to hand the
-		// foreground on; once it is hidden Windows has already given focus
-		// to whatever was next in line and is free to refuse the request -
-		// which left players outside the game, reaching for the mouse.
 		const HWND returnTo = g_returnFocusOnHide ? FocusReturnTarget() : nullptr;
 		g_handingFocusBack = true;
 		if (returnTo)
@@ -7114,14 +7225,25 @@ void UpdateInputOwnership(HWND window);
 			g_tickIntervalMs.store(kTickIntervalHiddenMs, std::memory_order_relaxed);
 		g_windowFadeStart = 0;
 		g_lastToggleTick = GetTickCount();
-		// Release ownership only once the overlay is really hidden, so the
-		// very button press that closed it never reaches the game either.
 		UpdateInputOwnership(window);
 
 		if (returnTo && GetForegroundWindow() != returnTo)
 			ForceForegroundWindow(returnTo);
 		g_handingFocusBack = false;
 		g_returnFocusOnHide = true;
+#else
+		(void)wasNativeNonActivating;
+		g_handingFocusBack = true;
+		g_app.overlayVisible = false;
+		if (!IsPeekQuickSwapOwningInput())
+			g_tickIntervalMs.store(kTickIntervalHiddenMs, std::memory_order_relaxed);
+		g_windowFadeStart = 0;
+		g_lastToggleTick = GetTickCount();
+		UpdateInputOwnership(window);
+		LinuxHideMainWindow(g_returnFocusOnHide);
+		g_handingFocusBack = false;
+		g_returnFocusOnHide = true;
+#endif
 	}
 
 	void ToggleOverlay(HWND window)
@@ -7138,6 +7260,7 @@ void UpdateInputOwnership(HWND window);
 
 	void RegisterToggleHotkeyIfNeeded(HWND window)
 	{
+#ifdef _WIN32
 		UnregisterHotKey(window, kToggleHotkeyId);
 		// The keyboard toggle is always active, whatever the shortcut type is
 		// set to (Controller or Keyboard). That way Ctrl+L works even for
@@ -7158,6 +7281,19 @@ void UpdateInputOwnership(HWND window);
 
 		if (!RegisterHotKey(window, kToggleHotkeyId, g_app.shortcutKeyModifiers | MOD_NOREPEAT, g_app.shortcutKeyCode))
 			g_app.status = L"Warning: could not register that keyboard shortcut (it may be in use elsewhere).";
+#else
+		(void)window;
+		LinuxUnregisterGlobalHotkey();
+		if (g_app.shortcutKeyCode == 0)
+			return;
+		if (g_app.shortcutKeyModifiers == 0)
+		{
+			g_app.status = L"Keyboard shortcut in LegoToypad.ini has no modifier (Ctrl/Alt/Shift/Win), "
+				L"so it was not registered. Set it from the in-app Settings screen instead.";
+			return;
+		}
+		LinuxRegisterGlobalHotkey(g_app.shortcutKeyModifiers, g_app.shortcutKeyCode);
+#endif
 	}
 
 	void BeginShortcutCapture()
@@ -7326,8 +7462,15 @@ void UpdateInputOwnership(HWND window);
 			if (g_app.overlayVisible)
 				PositionOverlayWindow(g_mainWindow);
 			else
+			{
+#ifdef _WIN32
 				SetWindowPos(g_mainWindow, nullptr, 0, 0, ScaledOverlayWidth(), ScaledOverlayHeight(),
 					SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+#else
+				const int scaledRadius = std::max(4, (kWindowCornerRadius * g_app.windowScalePercent + 50) / 100);
+				LinuxResizeMainWindow(ScaledOverlayWidth(), ScaledOverlayHeight(), scaledRadius);
+#endif
+			}
 			InvalidateRect(g_mainWindow, nullptr, FALSE);
 		}
 	}
@@ -7371,8 +7514,15 @@ void UpdateInputOwnership(HWND window);
 		SaveKeyBindingsToIni();
 		g_app.windowScalePercent = defaults.windowScalePercent;
 		if (g_mainWindow && !g_app.overlayVisible)
+		{
+#ifdef _WIN32
 			SetWindowPos(g_mainWindow, nullptr, 0, 0, ScaledOverlayWidth(), ScaledOverlayHeight(),
 				SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+#else
+			const int scaledRadius = std::max(4, (kWindowCornerRadius * g_app.windowScalePercent + 50) / 100);
+			LinuxResizeMainWindow(ScaledOverlayWidth(), ScaledOverlayHeight(), scaledRadius);
+#endif
+		}
 
 		// Back to a fixed, centred window, and the remembered spot goes with
 		// it - a later switch back to draggable should start from centre
@@ -7443,6 +7593,7 @@ void UpdateInputOwnership(HWND window);
 
 	void AddTrayIcon(HWND window)
 	{
+#ifdef _WIN32
 		NOTIFYICONDATAW icon{};
 		icon.cbSize = sizeof(icon);
 		icon.hWnd = window;
@@ -7480,19 +7631,31 @@ void UpdateInputOwnership(HWND window);
 		wcsncpy(note.szInfo, noteText, std::size(note.szInfo) - 1);
 		note.szInfo[std::size(note.szInfo) - 1] = L'\0';
 		Shell_NotifyIconW(NIM_MODIFY, &note);
+#else
+		(void)window;
+		DWORD iconSize = 0;
+		const uint8_t* iconData = GetResourceBytes(kAppIconResourceId, iconSize);
+		LinuxAddTrayIcon(iconData, static_cast<size_t>(iconSize));
+#endif
 	}
 
 	void RemoveTrayIcon(HWND window)
 	{
+#ifdef _WIN32
 		NOTIFYICONDATAW icon{};
 		icon.cbSize = sizeof(icon);
 		icon.hWnd = window;
 		icon.uID = kTrayIconId;
 		Shell_NotifyIconW(NIM_DELETE, &icon);
+#else
+		(void)window;
+		LinuxRemoveTrayIcon();
+#endif
 	}
 
 	void CopyTextToClipboard(const std::wstring& text)
 	{
+#ifdef _WIN32
 		if (!OpenClipboard(nullptr))
 			return;
 		EmptyClipboard();
@@ -7507,8 +7670,12 @@ void UpdateInputOwnership(HWND window);
 			}
 		}
 		CloseClipboard();
+#else
+		LinuxCopyTextToClipboard(text);
+#endif
 	}
 
+#ifdef _WIN32
 	void ShowTrayMenu(HWND window)
 	{
 		POINT cursor{};
@@ -7525,6 +7692,7 @@ void UpdateInputOwnership(HWND window);
 		TrackPopupMenu(menu, TPM_RIGHTBUTTON, cursor.x, cursor.y, 0, window, nullptr);
 		DestroyMenu(menu);
 	}
+#endif
 
 	// ---------------------------------------------------------------------
 	// Painting
@@ -8099,7 +8267,7 @@ void UpdateInputOwnership(HWND window);
 	// LED polling adds zero socket churn and never stalls user commands.
 	bool PollLedSnapshotOnce(HWND window, SOCKET& persistentSocket, bool& useKeepAlive)
 	{
-		const bool wantKeepAlive = FindPcPortWindow() != nullptr || g_pcPortProtocolDetected.load(std::memory_order_relaxed);
+		const bool wantKeepAlive = IsPcPortRunning() || g_pcPortProtocolDetected.load(std::memory_order_relaxed);
 		if (useKeepAlive && !wantKeepAlive && persistentSocket != INVALID_SOCKET)
 		{
 			closesocket(persistentSocket);
@@ -8111,12 +8279,16 @@ void UpdateInputOwnership(HWND window);
 			SOCKET s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 			if (s == INVALID_SOCKET)
 				return INVALID_SOCKET;
-			BOOL nodelay = TRUE;
+			int nodelay = 1;
 			setsockopt(s, IPPROTO_TCP, TCP_NODELAY,
 				reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
+#ifdef _WIN32
 			DWORD recvTimeout = kLedPollRecvTimeoutMs;
 			setsockopt(s, SOL_SOCKET, SO_RCVTIMEO,
 				reinterpret_cast<const char*>(&recvTimeout), sizeof(recvTimeout));
+#else
+			LinuxSetSocketRecvTimeoutMs(s, kLedPollRecvTimeoutMs);
+#endif
 			sockaddr_in address{};
 			address.sin_family = AF_INET;
 			address.sin_port = htons(g_app.port);
@@ -8161,9 +8333,6 @@ void UpdateInputOwnership(HWND window);
 			closesocket(clientSocket);
 		}
 
-		// The version byte guards against a stale build on either end
-		// silently misreading a different-sized snapshot (v1 was 30
-		// bytes with no fromR/G/B; see TOYPAD_LED_PROTOCOL.md).
 		if (ok && response[0] == 0x4C && response[2] == kLedProtocolVersion && response[3] == 0x03)
 		{
 			LedPollFrame* frame = new LedPollFrame();
@@ -8184,8 +8353,14 @@ void UpdateInputOwnership(HWND window);
 				frame->count[i] = response[off + 10];
 				frame->speedTicks[i] = response[off + 11];
 			}
+#ifdef _WIN32
 			if (!PostMessageW(window, kLedMessage, reinterpret_cast<WPARAM>(frame), 0))
 				delete frame;
+#else
+			(void)window;
+			if (!LinuxPostLedFrame(frame))
+				delete frame;
+#endif
 			return true;
 		}
 		return false;
@@ -8199,9 +8374,7 @@ void UpdateInputOwnership(HWND window);
 
 		while (g_ledPollRunning)
 		{
-			const bool nativePort = FindPcPortWindow() != nullptr || g_pcPortProtocolDetected.load(std::memory_order_relaxed);
-			// Yield to the player on legacy single-threaded emulator listeners;
-			// lego-dimensions-pc serves concurrent clients with non-blocking GET_LED.
+			const bool nativePort = IsPcPortRunning() || g_pcPortProtocolDetected.load(std::memory_order_relaxed);
 			if (!nativePort && (g_userToypadCommandPending.load(std::memory_order_acquire) ||
 				GetTickCount() - g_lastUserToypadCommandTick.load(std::memory_order_relaxed) <
 					static_cast<DWORD>(kLedPollQuietAfterUserCommandMs)))
@@ -8223,7 +8396,11 @@ void UpdateInputOwnership(HWND window);
 			if (connectedNow && !wasConnected)
 			{
 				// Just connected (e.g. game booted after LegoToypad started): sync portal.json slots!
+#ifdef _WIN32
 				PostMessageW(window, kSyncSnapshotMessage, 0, 0);
+#else
+				LinuxPostSyncSnapshot();
+#endif
 			}
 			wasConnected = connectedNow;
 			if (!g_ledPollRunning)
@@ -8641,7 +8818,7 @@ void UpdateInputOwnership(HWND window);
 		}
 
 		heading(L"System");
-		const bool pcPortRunning = FindPcPortWindow() != nullptr;
+		const bool pcPortRunning = IsPcPortRunning();
 		const bool recompiledRunning = pcPortRunning || IsRecompiledRunning();
 		row(SettingAction::RecompiledStatus,
 			pcPortRunning ? L"LEGO Dimensions PC" : L"Dimensions Recompiled",
@@ -9136,7 +9313,7 @@ void UpdateInputOwnership(HWND window);
 		size_t dest = src;
 		if (targetPad == 1)
 		{
-			dest = 1; // Center pad (moves, swaps if occupied, or re-seats if already center)
+			dest = 1;
 		}
 		else
 		{
@@ -9181,7 +9358,6 @@ void UpdateInputOwnership(HWND window);
 			}
 			else
 			{
-				// Empty slot -> jump straight into the full catalog browse screen for this pad.
 				g_app.slotIndex = idx;
 				g_peekToggledOn = false;
 				HidePeekWindow(true);
@@ -9329,230 +9505,23 @@ void UpdateInputOwnership(HWND window);
 
 	void PaintPeekWindow(HWND window);
 
-	void ShowPeekWindow()
+	void RenderPeekFrameToBits(uint8_t* bits, int width, int height)
 	{
-		if (!g_peekWindow || g_app.peekSizeChoice == 0)
+		if (!bits || width <= 0 || height <= 0)
 			return;
-		if (g_peekShown && !g_peekHiding)
-			return;
-		if (g_peekShown && g_peekHiding)
-		{
-			// Caught mid-dismiss - turn the fade around in place; the window
-			// is already positioned and its cells are already built.
-			BeginPeekFade(false, PeekShownFraction());
-			if (IsPeekInteractive())
-			{
-				g_tickIntervalMs.store(kTickIntervalVisibleMs, std::memory_order_relaxed);
-				UpdateInputOwnership(g_mainWindow);
-			}
-			PaintPeekWindow(g_peekWindow);
-			return;
-		}
+		std::memset(bits, 0, static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
 
-		// Sync live portal occupancy from lego-dimensions-pc so restored figures
-		// from portal.json are immediately visible and swappable.
-		const HWND pcPort = FindPcPortWindow();
-		if (pcPort || g_pcPortProtocolDetected.load(std::memory_order_relaxed))
-			SyncPadStateFromPort();
-
-		// Smart initial focus: if the remembered slot is empty, auto-focus the
-		// first occupied slot so 1-tap zone moves (LB/Y/RB) work immediately.
-		if (!g_app.padState[g_app.peekSlotIndex].occupied)
-		{
-			for (size_t i = 0; i < 7; ++i)
-			{
-				if (g_app.padState[i].occupied)
-				{
-					g_app.peekSlotIndex = i;
-					break;
-				}
-			}
-		}
-		g_peekHoldingSource = false;
-
-		// Prefer the game's client viewport when lego_dimensions.exe is running
-		// (handles 21:9, windowed mode, and multi-monitor cleanly); fall back to
-		// the foreground window's monitor otherwise.
-		RECT bounds{};
-		bool hasBounds = false;
-		if (pcPort && !IsIconic(pcPort))
-		{
-			RECT clientRect{};
-			if (GetClientRect(pcPort, &clientRect))
-			{
-				POINT tl{clientRect.left, clientRect.top};
-				POINT br{clientRect.right, clientRect.bottom};
-				if (ClientToScreen(pcPort, &tl) && ClientToScreen(pcPort, &br) &&
-					(br.x - tl.x) >= 640 && (br.y - tl.y) >= 360)
-				{
-					bounds = RECT{tl.x, tl.y, br.x, br.y};
-					hasBounds = true;
-				}
-			}
-		}
-		if (!hasBounds)
-		{
-			HWND reference = GetForegroundWindow();
-			if (!reference || reference == g_mainWindow || reference == g_peekWindow)
-			{
-				reference = (g_app.previousForegroundWindow && IsWindow(g_app.previousForegroundWindow))
-					? g_app.previousForegroundWindow
-					: nullptr;
-			}
-			HMONITOR monitor = MonitorFromWindow(reference ? reference : g_peekWindow,
-				MONITOR_DEFAULTTOPRIMARY);
-			MONITORINFO info{};
-			info.cbSize = sizeof(info);
-			if (!GetMonitorInfoW(monitor, &info))
-				return;
-			bounds = info.rcMonitor;
-		}
-
-		const int width = bounds.right - bounds.left;
-		const int height = bounds.bottom - bounds.top;
-		if (width <= 0 || height <= 0)
-			return;
-
-		g_peekCells = ComputePeekCells(width, height);
-		SetWindowPos(g_peekWindow, HWND_TOPMOST, bounds.left, bounds.top,
-			width, height, SWP_NOACTIVATE);
-
-		g_peekShown = true;
-		g_peekHiding = false;
-		BeginPeekFade(false, 0.0f);
-		if (IsPeekInteractive())
-		{
-			g_tickIntervalMs.store(kTickIntervalVisibleMs, std::memory_order_relaxed);
-			UpdateInputOwnership(g_mainWindow);
-		}
-		// The first presented frame has to already be the faded-in one, so
-		// paint before showing rather than after.
-		PaintPeekWindow(g_peekWindow);
-		// SW_SHOWNA, never SW_SHOW: showing this window must not take
-		// activation away from the game.
-		ShowWindow(g_peekWindow, SW_SHOWNA);
-		SetWindowPos(g_peekWindow, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-	}
-
-	// `immediate` skips the fade entirely - used when the picker overlay is
-	// coming up (two views of the same pads on screen at once would just look
-	// like a bug) and when the size setting changes underneath the HUD.
-	void HidePeekWindow(bool immediate)
-	{
-		g_peekHoldingSource = false;
-		if (!g_peekShown)
-			return;
-		if (immediate)
-		{
-			if (g_peekWindow)
-				ShowWindow(g_peekWindow, SW_HIDE);
-			g_peekShown = false;
-			g_peekHiding = false;
-			g_peekFadeStart = 0;
-			if (!g_app.overlayVisible)
-				g_tickIntervalMs.store(kTickIntervalHiddenMs, std::memory_order_relaxed);
-			UpdateInputOwnership(g_mainWindow);
-			return;
-		}
-		if (g_peekHiding)
-			return;
-		BeginPeekFade(true, PeekShownFraction());
-		// Release gameplay input ownership immediately on dismissal (the port's
-		// PadHeldSinceFocus masks any still-held buttons until lifted).
-		UpdateInputOwnership(g_mainWindow);
-		PaintPeekWindow(g_peekWindow);
-	}
-
-	// Driven from the tick, so the last frame of the fade is actually
-	// presented before the window disappears.
-	void FinishPeekHide()
-	{
-		if (!g_peekShown || !g_peekHiding || PeekFadeActive())
-			return;
-		HidePeekWindow(true);
-	}
-
-	// The HUD's whole frame: LED halos, the pad surfaces, the LED tint over
-	// them and the occupants on top - the same order, and the same helpers,
-	// the overlay's own pad screens use.
-	void PaintPeekWindow(HWND window)
-	{
-		if (!window)
-			return;
-		RECT client{};
-		GetClientRect(window, &client);
-		const int width = client.right - client.left;
-		const int height = client.bottom - client.top;
-		if (width <= 0 || height <= 0)
-			return;
-
-		// Same off-screen 32bpp top-down DIB + UpdateLayeredWindow present as
-		// Paint uses, and for the same reason: per-pixel alpha is what lets
-		// the pads sit on the game with soft edges and nothing else drawn.
-		// The buffer is kept across frames; at monitor size, rebuilding it
-		// every frame would be several megabytes of churn per second.
-		static HDC s_peekDC = nullptr;
-		static HBITMAP s_peekBitmap = nullptr;
-		static HGDIOBJ s_peekOldBitmap = nullptr;
-		static void* s_peekBits = nullptr;
-		static int s_peekW = 0;
-		static int s_peekH = 0;
-		if (!s_peekDC || s_peekW != width || s_peekH != height)
-		{
-			if (s_peekDC)
-			{
-				SelectObject(s_peekDC, s_peekOldBitmap);
-				DeleteObject(s_peekBitmap);
-				DeleteDC(s_peekDC);
-				s_peekDC = nullptr;
-			}
-			HDC screenDC = GetDC(nullptr);
-			BITMAPINFO info{};
-			info.bmiHeader.biSize = sizeof(info.bmiHeader);
-			info.bmiHeader.biWidth = width;
-			info.bmiHeader.biHeight = -height; // top-down, so row 0 is the top row
-			info.bmiHeader.biPlanes = 1;
-			info.bmiHeader.biBitCount = 32;
-			info.bmiHeader.biCompression = BI_RGB;
-			s_peekBits = nullptr;
-			s_peekDC = CreateCompatibleDC(screenDC);
-			s_peekBitmap = CreateDIBSection(screenDC, &info, DIB_RGB_COLORS, &s_peekBits, nullptr, 0);
-			ReleaseDC(nullptr, screenDC);
-			if (!s_peekDC || !s_peekBitmap)
-			{
-				if (s_peekBitmap)
-					DeleteObject(s_peekBitmap);
-				if (s_peekDC)
-					DeleteDC(s_peekDC);
-				s_peekDC = nullptr;
-				s_peekBitmap = nullptr;
-				s_peekBits = nullptr;
-				return;
-			}
-			s_peekOldBitmap = SelectObject(s_peekDC, s_peekBitmap);
-			s_peekW = width;
-			s_peekH = height;
-		}
-		if (!s_peekBits)
-			return;
-
-		std::memset(s_peekBits, 0, static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
-
-		Gdiplus::Bitmap frame(width, height, width * 4, PixelFormat32bppPARGB,
-			static_cast<BYTE*>(s_peekBits));
+		Gdiplus::Bitmap frame(width, height, width * 4, PixelFormat32bppPARGB, bits);
 		Gdiplus::Graphics g(&frame);
 		g.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
 		g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+		g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
 
 		if (g_app.ledMirrorEnabled)
 			DrawLedRegionGlows(g, g_peekCells, 1);
 
 		const bool interactive = IsPeekInteractive();
-		g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
 
-		// Render each pad using the exact same visual pipeline as the main app's
-		// DrawPad() (two-pass blurred kSelectionGlow / kMoveSourceGlow halos,
-		// 5% selection spring, and native glossy RenderPad art).
 		for (size_t index = 0; index < g_peekCells.size(); ++index)
 		{
 			const RECT& cell = g_peekCells[index];
@@ -9629,8 +9598,6 @@ void UpdateInputOwnership(HWND window);
 			}
 		}
 
-		// Glossy glass badges and hint bar styled identically to the main app's
-		// RenderPill / DrawButtonHint, using real bundled controller icons & keycaps.
 		if (interactive)
 		{
 			const float uiScale = std::clamp(height / 1080.0f, 0.78f, 1.55f);
@@ -9638,9 +9605,10 @@ void UpdateInputOwnership(HWND window);
 			const float badgeFontPx = std::round(15.0f * uiScale);
 			const float titleFontPx = std::round(18.5f * uiScale);
 			const float hintFontPx = std::round(15.0f * uiScale);
-			Gdiplus::Font badgeFont(g_uiFontFamily, badgeFontPx, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-			Gdiplus::Font titleFont(g_uiFontFamily, titleFontPx, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
-			Gdiplus::Font hintFont(g_uiFontFamily, hintFontPx, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+			const Gdiplus::FontFamily* fam = g_uiFontFamily ? g_uiFontFamily : Gdiplus::FontFamily::GenericSansSerif();
+			Gdiplus::Font badgeFont(fam, badgeFontPx, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+			Gdiplus::Font titleFont(fam, titleFontPx, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+			Gdiplus::Font hintFont(fam, hintFontPx, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
 			Gdiplus::StringFormat centerFmt(Gdiplus::StringFormatFlagsNoWrap);
 			centerFmt.SetAlignment(Gdiplus::StringAlignmentCenter);
 			centerFmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
@@ -9656,7 +9624,6 @@ void UpdateInputOwnership(HWND window);
 				return box.Width;
 			};
 
-			// Matches RenderPill()'s dark glass gradient + top sheen + crisp border.
 			auto drawGlassPillBg = [&](float x, float y, float w, float h, bool accentBlue) {
 				const Gdiplus::RectF rect(x, y, w, h);
 				Gdiplus::GraphicsPath path;
@@ -9686,7 +9653,6 @@ void UpdateInputOwnership(HWND window);
 				g.DrawPath(&borderPen, &path);
 			};
 
-			// Compact zone badges (Left / Center / Right) with real button icons / keycaps.
 			auto drawZoneBadge = [&](float cx, float topY, ButtonMask mask, const wchar_t* kbKey, const wchar_t* label) {
 				const float pillH = std::round(30.0f * uiScale);
 				const float iconH = std::round(20.0f * uiScale);
@@ -9723,7 +9689,6 @@ void UpdateInputOwnership(HWND window);
 			drawZoneBadge(rightCx, static_cast<float>(g_peekCells[2].top) - badgeH - 16.0f * uiScale,
 				XINPUT_GAMEPAD_RIGHT_SHOULDER, L"3", L"Right");
 
-			// Bottom-center focused figure pill.
 			const PadSlot& focused = g_app.padState[g_app.peekSlotIndex];
 			std::wstring banner;
 			if (g_peekHoldingSource && g_peekMoveSourceIndex < 7)
@@ -9741,7 +9706,6 @@ void UpdateInputOwnership(HWND window);
 				banner = std::wstring(kSlots[g_app.peekSlotIndex].label) + L"  (Empty)";
 			}
 
-			// Bottom-center icon-based control hint pill (zero raw UTF-8 separators!).
 			struct PeekHintItem
 			{
 				ButtonMask mask1 = 0;
@@ -9845,12 +9809,227 @@ void UpdateInputOwnership(HWND window);
 				curX += lw;
 			}
 		}
+	}
+
+	void ShowPeekWindow()
+	{
+		if (!g_peekWindow || g_app.peekSizeChoice == 0)
+			return;
+		if (g_peekShown && !g_peekHiding)
+			return;
+		if (g_peekShown && g_peekHiding)
+		{
+			BeginPeekFade(false, PeekShownFraction());
+			if (IsPeekInteractive())
+			{
+				g_tickIntervalMs.store(kTickIntervalVisibleMs, std::memory_order_relaxed);
+				UpdateInputOwnership(g_mainWindow);
+			}
+			PaintPeekWindow(g_peekWindow);
+			return;
+		}
+
+		if (IsPcPortRunning() || g_pcPortProtocolDetected.load(std::memory_order_relaxed))
+			SyncPadStateFromPort();
+
+		if (!g_app.padState[g_app.peekSlotIndex].occupied)
+		{
+			for (size_t i = 0; i < 7; ++i)
+			{
+				if (g_app.padState[i].occupied)
+				{
+					g_app.peekSlotIndex = i;
+					break;
+				}
+			}
+		}
+		g_peekHoldingSource = false;
+
+#ifdef _WIN32
+		const HWND pcPort = FindPcPortWindow();
+		RECT bounds{};
+		bool hasBounds = false;
+		if (pcPort && !IsIconic(pcPort))
+		{
+			RECT clientRect{};
+			if (GetClientRect(pcPort, &clientRect))
+			{
+				POINT tl{clientRect.left, clientRect.top};
+				POINT br{clientRect.right, clientRect.bottom};
+				if (ClientToScreen(pcPort, &tl) && ClientToScreen(pcPort, &br) &&
+					(br.x - tl.x) >= 640 && (br.y - tl.y) >= 360)
+				{
+					bounds = RECT{tl.x, tl.y, br.x, br.y};
+					hasBounds = true;
+				}
+			}
+		}
+		if (!hasBounds)
+		{
+			HWND reference = GetForegroundWindow();
+			if (!reference || reference == g_mainWindow || reference == g_peekWindow)
+			{
+				reference = (g_app.previousForegroundWindow && IsWindow(g_app.previousForegroundWindow))
+					? g_app.previousForegroundWindow
+					: nullptr;
+			}
+			HMONITOR monitor = MonitorFromWindow(reference ? reference : g_peekWindow,
+				MONITOR_DEFAULTTOPRIMARY);
+			MONITORINFO info{};
+			info.cbSize = sizeof(info);
+			if (!GetMonitorInfoW(monitor, &info))
+				return;
+			bounds = info.rcMonitor;
+		}
+
+		const int width = bounds.right - bounds.left;
+		const int height = bounds.bottom - bounds.top;
+		if (width <= 0 || height <= 0)
+			return;
+
+		g_peekCells = ComputePeekCells(width, height);
+		SetWindowPos(g_peekWindow, HWND_TOPMOST, bounds.left, bounds.top,
+			width, height, SWP_NOACTIVATE);
+
+		g_peekShown = true;
+		g_peekHiding = false;
+		BeginPeekFade(false, 0.0f);
+		if (IsPeekInteractive())
+		{
+			g_tickIntervalMs.store(kTickIntervalVisibleMs, std::memory_order_relaxed);
+			UpdateInputOwnership(g_mainWindow);
+		}
+		PaintPeekWindow(g_peekWindow);
+		ShowWindow(g_peekWindow, SW_SHOWNA);
+		SetWindowPos(g_peekWindow, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+#else
+		g_peekShown = true;
+		g_peekHiding = false;
+		BeginPeekFade(false, 0.0f);
+		if (IsPeekInteractive())
+		{
+			g_tickIntervalMs.store(kTickIntervalVisibleMs, std::memory_order_relaxed);
+			UpdateInputOwnership(g_mainWindow);
+		}
+		int width = 0, height = 0;
+		LinuxShowPeekWindow(width, height);
+		if (width > 0 && height > 0)
+		{
+			g_peekCells = ComputePeekCells(width, height);
+			LinuxRepaintPeekWindowNow();
+		}
+		else
+		{
+			g_peekShown = false;
+			g_peekFadeStart = 0;
+			UpdateInputOwnership(g_mainWindow);
+		}
+#endif
+	}
+
+	void HidePeekWindow(bool immediate)
+	{
+		g_peekHoldingSource = false;
+		if (!g_peekShown)
+			return;
+		if (immediate)
+		{
+#ifdef _WIN32
+			if (g_peekWindow)
+				ShowWindow(g_peekWindow, SW_HIDE);
+#else
+			LinuxHidePeekWindow();
+#endif
+			g_peekShown = false;
+			g_peekHiding = false;
+			g_peekFadeStart = 0;
+			if (!g_app.overlayVisible)
+				g_tickIntervalMs.store(kTickIntervalHiddenMs, std::memory_order_relaxed);
+			UpdateInputOwnership(g_mainWindow);
+			return;
+		}
+		if (g_peekHiding)
+			return;
+		BeginPeekFade(true, PeekShownFraction());
+		UpdateInputOwnership(g_mainWindow);
+		PaintPeekWindow(g_peekWindow);
+	}
+
+	void FinishPeekHide()
+	{
+		if (!g_peekShown || !g_peekHiding || PeekFadeActive())
+			return;
+		HidePeekWindow(true);
+	}
+
+	void PaintPeekWindow(HWND window)
+	{
+#ifdef _WIN32
+		if (!window)
+			return;
+		RECT client{};
+		GetClientRect(window, &client);
+		const int width = client.right - client.left;
+		const int height = client.bottom - client.top;
+		if (width <= 0 || height <= 0)
+			return;
+
+		static HDC s_peekDC = nullptr;
+		static HBITMAP s_peekBitmap = nullptr;
+		static HGDIOBJ s_peekOldBitmap = nullptr;
+		static void* s_peekBits = nullptr;
+		static int s_peekW = 0;
+		static int s_peekH = 0;
+		if (!s_peekDC || s_peekW != width || s_peekH != height)
+		{
+			if (s_peekDC)
+			{
+				SelectObject(s_peekDC, s_peekOldBitmap);
+				DeleteObject(s_peekBitmap);
+				DeleteDC(s_peekDC);
+				s_peekDC = nullptr;
+			}
+			HDC screenDC = GetDC(nullptr);
+			BITMAPINFO info{};
+			info.bmiHeader.biSize = sizeof(info.bmiHeader);
+			info.bmiHeader.biWidth = width;
+			info.bmiHeader.biHeight = -height;
+			info.bmiHeader.biPlanes = 1;
+			info.bmiHeader.biBitCount = 32;
+			info.bmiHeader.biCompression = BI_RGB;
+			s_peekBits = nullptr;
+			s_peekDC = CreateCompatibleDC(screenDC);
+			s_peekBitmap = CreateDIBSection(screenDC, &info, DIB_RGB_COLORS, &s_peekBits, nullptr, 0);
+			ReleaseDC(nullptr, screenDC);
+			if (!s_peekDC || !s_peekBitmap)
+			{
+				if (s_peekBitmap)
+					DeleteObject(s_peekBitmap);
+				if (s_peekDC)
+					DeleteDC(s_peekDC);
+				s_peekDC = nullptr;
+				s_peekBitmap = nullptr;
+				s_peekBits = nullptr;
+				return;
+			}
+			s_peekOldBitmap = SelectObject(s_peekDC, s_peekBitmap);
+			s_peekW = width;
+			s_peekH = height;
+		}
+		if (!s_peekBits)
+			return;
+
+		RenderPeekFrameToBits(static_cast<uint8_t*>(s_peekBits), width, height);
 
 		POINT source{0, 0};
 		SIZE size{width, height};
 		BLENDFUNCTION blend{AC_SRC_OVER, 0, PeekAlpha(), AC_SRC_ALPHA};
 		UpdateLayeredWindow(window, nullptr, nullptr, &size, s_peekDC, &source,
 			0, &blend, ULW_ALPHA);
+#else
+		(void)window;
+		LinuxRepaintPeekWindowNow();
+#endif
 	}
 
 	// Everything the HUD draws comes from pad + LED state, so one cheap
@@ -10012,6 +10191,7 @@ void UpdateInputOwnership(HWND window);
 	bool KeyboardSneakPeekHeld()
 	{
 		const UINT key = g_app.keyBindings[static_cast<size_t>(KeyAction::SneakPeek)];
+#ifdef _WIN32
 		if (key == 0 || (GetAsyncKeyState(static_cast<int>(key)) & 0x8000) == 0)
 			return false;
 		if (!IsRecompiledRunning())
@@ -10019,6 +10199,13 @@ void UpdateInputOwnership(HWND window);
 		DWORD pid = 0;
 		GetWindowThreadProcessId(GetForegroundWindow(), &pid);
 		return IsRecompiledProcess(pid);
+#else
+		if (key == 0 || !LinuxIsKeyHeldGlobally(key))
+			return false;
+		if (!IsRecompiledRunning())
+			return true;
+		return LinuxIsRecompiledForeground();
+#endif
 	}
 
 	void UpdatePeekHold(bool anyConnected, ButtonMask heldButtons)
@@ -10043,12 +10230,11 @@ void UpdateInputOwnership(HWND window);
 
 		if (g_app.peekMode == 1 || g_peekToggledOn)
 		{
-			// Toggle Quick-Swap mode (or opened via short-tap Select): stays up until
-			// dismissed with B / Select / Esc, dedicated sneak-peek button, or Alt-Tab.
 			const bool rising = (controllerHeld && !g_peekPrevControllerHeld) ||
 				(keyboardHeld && !g_peekPrevKeyboardHeld);
 			if (rising)
 				g_peekToggledOn = !g_peekToggledOn;
+#ifdef _WIN32
 			if (g_peekToggledOn)
 			{
 				if (HWND pcPort = FindPcPortWindow())
@@ -10058,6 +10244,7 @@ void UpdateInputOwnership(HWND window);
 						g_peekToggledOn = false;
 				}
 			}
+#endif
 			g_peekPrevControllerHeld = controllerHeld;
 			g_peekPrevKeyboardHeld = keyboardHeld;
 			if (g_peekToggledOn)
@@ -10067,7 +10254,6 @@ void UpdateInputOwnership(HWND window);
 			return;
 		}
 
-		// Hold modes (0 = Hold Quick-Swap, 2 = View only Hold).
 		g_peekToggledOn = false;
 		g_peekPrevControllerHeld = controllerHeld;
 		g_peekPrevKeyboardHeld = keyboardHeld;
@@ -10124,7 +10310,6 @@ void UpdateInputOwnership(HWND window);
 			s_peekNavMoves = 0;
 		}
 
-		// Direct 1-button zone moves (Left = LB, Center = Y, Right = RB).
 		if (combinedPressed & XINPUT_GAMEPAD_LEFT_SHOULDER)
 			PeekSendToZone(2);
 		else if (combinedPressed & XINPUT_GAMEPAD_Y)
@@ -10200,6 +10385,7 @@ void UpdateInputOwnership(HWND window);
 		}
 	}
 
+#ifdef _WIN32
 	LRESULT CALLBACK PeekWindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam)
 	{
 		// The frame is presented by UpdateLayeredWindow from PaintPeekWindow,
@@ -10221,6 +10407,7 @@ void UpdateInputOwnership(HWND window);
 			return HTTRANSPARENT;
 		return DefWindowProcW(window, message, wParam, lParam);
 	}
+#endif
 
 	// Capsule menu floating above the selected pad (PadAction) or centered
 	// (PlusPicker). The focused row is drawn in its capsule highlight.
@@ -11219,92 +11406,22 @@ void UpdateInputOwnership(HWND window);
 			kPanelY + kPanelH - 26, panelW, RGB(226, 232, 240), 24);
 	}
 
-	void Paint(HWND window)
+	void RenderMainFrameToBits(uint8_t* bufferBits, int width, int height)
 	{
 		// Top-left wordmark and the "by harrysof" marker (top-right) share a
 		// single horizontal band so they sit inline, inset 20px from the edges.
 		constexpr float kTopMargin = 20.0f;
 		constexpr float kTopBarH = 90.0f;
 
-		PAINTSTRUCT paint{};
-		HDC windowDC = BeginPaint(window, &paint);
-		RECT client{};
-		GetClientRect(window, &client);
-		const int clientWidth = client.right - client.left;
-		const int clientHeight = client.bottom - client.top;
-		// The frame is always laid out at full size; a smaller window gets
-		// it shrunk once at the very end.
-		const int width = kOverlayWidth;
-		const int height = kOverlayHeight;
-		if (clientWidth <= 0 || clientHeight <= 0)
-		{
-			EndPaint(window, &paint);
-			return;
-		}
-
-		// Everything below is drawn into an off-screen 32-bit top-down DIB
-		// and the finished frame is handed to UpdateLayeredWindow in one
-		// call. Drawing the background fill and then content directly on the
-		// window's own surface (the original approach) is visibly flickery
-		// on a layered window, since DWM can composite a half-drawn frame;
-		// building the whole frame off-screen and presenting it atomically
-		// avoids that.
-		//
-		// The DIB has a real alpha channel, which is what makes soft glows
-		// work over a transparent background. The old buffer was an opaque
-		// compatible bitmap and "No Background" was faked with LWA_COLORKEY:
-		// only pixels exactly equal to one near-black key color vanished, so
-		// a glow's outer falloff - which blends *toward* that color without
-		// ever reaching it - stayed opaque and dark, drawing a thick black
-		// frame around every glowing element. With per-pixel alpha the
-		// falloff simply fades out over whatever is behind the window.
-		//
-		// The buffer is created once and reused across frames; rebuilding it
-		// on every paint was measurable churn on the ~30-60fps animation path.
-		static HDC s_bufferDC = nullptr;
-		static HBITMAP s_bufferBitmap = nullptr;
-		static HGDIOBJ s_bufferOldBitmap = nullptr;
-		static void* s_bufferBits = nullptr;
-		static int s_bufferW = 0;
-		static int s_bufferH = 0;
-		if (!s_bufferDC || s_bufferW != width || s_bufferH != height)
-		{
-			if (s_bufferDC)
-			{
-				SelectObject(s_bufferDC, s_bufferOldBitmap);
-				DeleteObject(s_bufferBitmap);
-				DeleteDC(s_bufferDC);
-			}
-			BITMAPINFO info{};
-			info.bmiHeader.biSize = sizeof(info.bmiHeader);
-			info.bmiHeader.biWidth = width;
-			info.bmiHeader.biHeight = -height; // top-down, so row 0 is the top row
-			info.bmiHeader.biPlanes = 1;
-			info.bmiHeader.biBitCount = 32;
-			info.bmiHeader.biCompression = BI_RGB;
-			s_bufferBits = nullptr;
-			s_bufferDC = CreateCompatibleDC(windowDC);
-			s_bufferBitmap = CreateDIBSection(windowDC, &info, DIB_RGB_COLORS, &s_bufferBits, nullptr, 0);
-			s_bufferOldBitmap = SelectObject(s_bufferDC, s_bufferBitmap);
-			s_bufferW = width;
-			s_bufferH = height;
-		}
-		if (!s_bufferBits)
-		{
-			EndPaint(window, &paint);
-			return;
-		}
-
 		// Start every frame fully transparent; whatever the UI draws is all
 		// that ends up visible.
-		std::memset(s_bufferBits, 0, static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
+		std::memset(bufferBits, 0, static_cast<size_t>(width) * static_cast<size_t>(height) * 4);
 
 		// GDI+ writes premultiplied BGRA straight into the DIB's pixels,
 		// which is exactly the layout UpdateLayeredWindow expects. Every
 		// draw below goes through GDI+ for that reason - a plain GDI call
 		// here would leave alpha at 0 and punch a hole in the frame.
-		Gdiplus::Bitmap frame(width, height, width * 4, PixelFormat32bppPARGB,
-			static_cast<BYTE*>(s_bufferBits));
+		Gdiplus::Bitmap frame(width, height, width * 4, PixelFormat32bppPARGB, bufferBits);
 		Gdiplus::Graphics frameGraphics(&frame);
 		frameGraphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
 		frameGraphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
@@ -11750,16 +11867,68 @@ void UpdateInputOwnership(HWND window);
 			const int rise = static_cast<int>(kScreenFadeRisePx * (1.0f - screenAlpha) + 0.5f);
 			DrawImageWithAlpha(frameGraphics, layerBitmap.get(), 0, rise, screenAlpha);
 		}
+		frameGraphics.Flush(Gdiplus::FlushIntentionSync);
+	}
 
-		// Per-pixel alpha from the DIB, plus the panel-wide translucency that
-		// SetLayeredWindowAttributes used to apply, in a single present. The
-		// constant alpha is the user's opacity setting, scaled by whatever
-		// show/dismiss fade is running.
+	void Paint(HWND window)
+	{
+#ifdef _WIN32
+		PAINTSTRUCT paint{};
+		HDC windowDC = BeginPaint(window, &paint);
+		RECT client{};
+		GetClientRect(window, &client);
+		const int clientWidth = client.right - client.left;
+		const int clientHeight = client.bottom - client.top;
+		const int width = kOverlayWidth;
+		const int height = kOverlayHeight;
+		if (clientWidth <= 0 || clientHeight <= 0)
+		{
+			EndPaint(window, &paint);
+			return;
+		}
+
+		static HDC s_bufferDC = nullptr;
+		static HBITMAP s_bufferBitmap = nullptr;
+		static HGDIOBJ s_bufferOldBitmap = nullptr;
+		static void* s_bufferBits = nullptr;
+		static int s_bufferW = 0;
+		static int s_bufferH = 0;
+		if (!s_bufferDC || s_bufferW != width || s_bufferH != height)
+		{
+			if (s_bufferDC)
+			{
+				SelectObject(s_bufferDC, s_bufferOldBitmap);
+				DeleteObject(s_bufferBitmap);
+				DeleteDC(s_bufferDC);
+			}
+			BITMAPINFO info{};
+			info.bmiHeader.biSize = sizeof(info.bmiHeader);
+			info.bmiHeader.biWidth = width;
+			info.bmiHeader.biHeight = -height;
+			info.bmiHeader.biPlanes = 1;
+			info.bmiHeader.biBitCount = 32;
+			info.bmiHeader.biCompression = BI_RGB;
+			s_bufferBits = nullptr;
+			s_bufferDC = CreateCompatibleDC(windowDC);
+			s_bufferBitmap = CreateDIBSection(windowDC, &info, DIB_RGB_COLORS, &s_bufferBits, nullptr, 0);
+			s_bufferOldBitmap = SelectObject(s_bufferDC, s_bufferBitmap);
+			s_bufferW = width;
+			s_bufferH = height;
+		}
+		if (!s_bufferBits)
+		{
+			EndPaint(window, &paint);
+			return;
+		}
+
+		RenderMainFrameToBits(static_cast<uint8_t*>(s_bufferBits), width, height);
+
 		HDC presentDC = s_bufferDC;
 		SIZE size{width, height};
 		if (clientWidth != width || clientHeight != height)
 		{
-			frameGraphics.Flush(Gdiplus::FlushIntentionSync);
+			Gdiplus::Bitmap frame(width, height, width * 4, PixelFormat32bppPARGB,
+				static_cast<BYTE*>(s_bufferBits));
 			static HDC s_scaledDC = nullptr;
 			static HBITMAP s_scaledBitmap = nullptr;
 			static HGDIOBJ s_scaledOldBitmap = nullptr;
@@ -11797,8 +11966,6 @@ void UpdateInputOwnership(HWND window);
 				scaledGraphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
 				scaledGraphics.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHighQuality);
 				scaledGraphics.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
-				// Clamped edges, so the bicubic filter does not pull in
-				// transparent pixels from beyond the frame.
 				Gdiplus::ImageAttributes clampEdges;
 				clampEdges.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
 				scaledGraphics.DrawImage(&frame, Gdiplus::Rect(0, 0, clientWidth, clientHeight),
@@ -11815,7 +11982,38 @@ void UpdateInputOwnership(HWND window);
 			0, &blend, ULW_ALPHA);
 
 		EndPaint(window, &paint);
+#else
+		(void)window;
+		LinuxRepaintMainWindowNow();
+#endif
 	}
+
+#ifndef _WIN32
+	void PaintMainToBuffer(uint8_t* bgraBits, int clientWidth, int clientHeight, uint8_t& alphaOut)
+	{
+		alphaOut = CurrentOverlayAlpha();
+		if (clientWidth == kOverlayWidth && clientHeight == kOverlayHeight)
+		{
+			RenderMainFrameToBits(bgraBits, kOverlayWidth, kOverlayHeight);
+			return;
+		}
+		static std::vector<uint8_t> s_fullFrame;
+		const size_t fullBytes = static_cast<size_t>(kOverlayWidth) * static_cast<size_t>(kOverlayHeight) * 4;
+		if (s_fullFrame.size() != fullBytes)
+			s_fullFrame.resize(fullBytes);
+		RenderMainFrameToBits(s_fullFrame.data(), kOverlayWidth, kOverlayHeight);
+
+		Gdiplus::Bitmap fullBmp(kOverlayWidth, kOverlayHeight, kOverlayWidth * 4, PixelFormat32bppPARGB, s_fullFrame.data());
+		Gdiplus::Bitmap scaledBmp(clientWidth, clientHeight, clientWidth * 4, PixelFormat32bppPARGB, bgraBits);
+		Gdiplus::Graphics sg(&scaledBmp);
+		sg.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+		sg.SetCompositingMode(Gdiplus::CompositingModeSourceCopy);
+		Gdiplus::ImageAttributes clampEdges;
+		clampEdges.SetWrapMode(Gdiplus::WrapModeTileFlipXY);
+		sg.DrawImage(&fullBmp, Gdiplus::Rect(0, 0, clientWidth, clientHeight),
+			0, 0, kOverlayWidth, kOverlayHeight, Gdiplus::UnitPixel, &clampEdges);
+	}
+#endif
 
 	// ---------------------------------------------------------------------
 	// Input polling
@@ -12112,9 +12310,9 @@ void PollController(HWND window)
 		// Global controller shortcut (Select/Back by default):
 		//   - While full catalog is open: press closes it immediately.
 		//   - While Quick-Swap HUD is open: short tap closes it, hold (>=350ms) opens full catalog.
-		//   - While hidden (non-PC-port or custom chord): short tap opens Quick-Swap HUD (if enabled
-		//     and interactive), hold (>=350ms) opens full catalog. When lego_dimensions.exe is in
-		//     front with Back/Select, the port handles tap/hold itself and sends kPortControllerOpen.
+		//   - While hidden: short tap opens Quick-Swap HUD (if enabled & interactive), hold (>=350ms)
+		//     opens full catalog. When lego_dimensions is in front with Back/Select, the port handles
+		//     tap/hold itself and sends kPortControllerOpen / IPC "QUICK" or "SHOW".
 		{
 			static bool s_selectDown = false;
 			static bool s_selectHoldFired = false;
@@ -12135,7 +12333,7 @@ void PollController(HWND window)
 			else if (g_app.overlayVisible && !g_overlayHiding)
 			{
 				const bool allowOverlayClose = (g_app.shortcutType == ShortcutType::Controller && g_app.shortcutControllerMask != 0) ||
-					g_nativeNonActivatingMode || FindPcPortWindow() != nullptr;
+					g_nativeNonActivatingMode || IsPcPortRunning();
 				if (allowOverlayClose && matchNow && !matchBefore && (nowTick - g_lastToggleTick) >= 250)
 				{
 					g_lastToggleTick = nowTick;
@@ -12149,7 +12347,7 @@ void PollController(HWND window)
 			else if (!g_app.overlayVisible && g_peekShown && !g_peekHiding && IsPeekInteractive())
 			{
 				const bool allowPeekSelect = (g_app.shortcutType == ShortcutType::Controller && g_app.shortcutControllerMask != 0) ||
-					FindPcPortWindow() != nullptr;
+					IsPcPortRunning();
 				if (allowPeekSelect)
 				{
 					if (matchNow)
@@ -12189,9 +12387,14 @@ void PollController(HWND window)
 			else if (!g_app.overlayVisible && !g_overlayHiding && !g_peekShown &&
 				g_app.shortcutType == ShortcutType::Controller && g_app.shortcutControllerMask != 0)
 			{
+#ifdef _WIN32
 				const HWND pcPort = FindPcPortWindow();
 				const bool portHandlesSelect = pcPort != nullptr && GetForegroundWindow() == pcPort &&
 					g_app.shortcutControllerMask == XINPUT_GAMEPAD_BACK;
+#else
+				const bool portHandlesSelect = LinuxIsPcPortForeground() &&
+					g_app.shortcutControllerMask == XINPUT_GAMEPAD_BACK;
+#endif
 				if (!portHandlesSelect)
 				{
 					const bool canQuickSwap = g_app.peekSizeChoice != 0 && IsPeekInteractive();
@@ -12490,6 +12693,7 @@ if (changed)
 
 	std::string Utf8FromWide(const std::wstring& wide)
 	{
+#ifdef _WIN32
 		if (wide.empty())
 			return {};
 		const int length = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, nullptr, 0, nullptr, nullptr);
@@ -12498,10 +12702,14 @@ if (changed)
 		std::string out(static_cast<size_t>(length - 1), '\0');
 		WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), -1, out.data(), length, nullptr, nullptr);
 		return out;
+#else
+		return LinuxUtf8FromWide(wide);
+#endif
 	}
 
 	std::wstring WideFromUtf8(const std::string& utf8)
 	{
+#ifdef _WIN32
 		if (utf8.empty())
 			return {};
 		const int length = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, nullptr, 0);
@@ -12510,6 +12718,9 @@ if (changed)
 		std::wstring out(static_cast<size_t>(length - 1), L'\0');
 		MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), -1, out.data(), length);
 		return out;
+#else
+		return LinuxWideFromUtf8(utf8);
+#endif
 	}
 
 	std::string JsonEscape(const std::string& in)
@@ -12637,6 +12848,7 @@ if (changed)
 	// RFC1918 address, heavily penalising known virtual-adapter names.
 	std::wstring GetLanAddress()
 	{
+#ifdef _WIN32
 		ULONG size = 0;
 		::GetAdaptersAddresses(AF_INET,
 			GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER,
@@ -12659,19 +12871,18 @@ if (changed)
 			if (adapter->IfType == IF_TYPE_SOFTWARE_LOOPBACK)
 				continue;
 
-			// Adapter-level properties, applied equally to each of its addresses.
 			int baseScore = 0;
 			switch (adapter->IfType)
 			{
-			case IF_TYPE_ETHERNET_CSMACD: baseScore += 100; break; // real wired LAN
-			case IF_TYPE_IEEE80211:       baseScore += 90;  break; // real Wi-Fi
-			default:                      baseScore += 10;  break; // PPP / tunnel / other
+			case IF_TYPE_ETHERNET_CSMACD: baseScore += 100; break;
+			case IF_TYPE_IEEE80211:       baseScore += 90;  break;
+			default:                      baseScore += 10;  break;
 			}
 			if (adapter->FirstGatewayAddress != nullptr)
-				baseScore += 20; // has a default route: it's the "real" connectivity
+				baseScore += 20;
 			if ((adapter->FriendlyName && HasVirtualAdapterMarker(adapter->FriendlyName)) ||
 				(adapter->Description && HasVirtualAdapterMarker(adapter->Description)))
-				baseScore -= 60; // virtual NIC: reachable-looking but not on the real LAN
+				baseScore -= 60;
 
 			for (PIP_ADAPTER_UNICAST_ADDRESS unicast = adapter->FirstUnicastAddress;
 				unicast; unicast = unicast->Next)
@@ -12680,11 +12891,10 @@ if (changed)
 				if (!address || address->sin_family != AF_INET)
 					continue;
 				const ULONG addr = ntohl(address->sin_addr.s_addr);
-				if ((addr >> 24) == 127) continue;      // loopback
-				if ((addr >> 16) == 0xA9FE) continue;   // 169.254.x.x APIPA / link-local
-				if (addr == 0 || addr == 0xFFFFFFFF) continue; // unspecified / broadcast
+				if ((addr >> 24) == 127) continue;
+				if ((addr >> 16) == 0xA9FE) continue;
+				if (addr == 0 || addr == 0xFFFFFFFF) continue;
 
-				// Prefer the private ranges a LAN device can actually reach.
 				const uint8_t b1 = (addr >> 24) & 0xFF;
 				const uint8_t b2 = (addr >> 16) & 0xFF;
 				const bool rfc1918 = (b1 == 10) || (b1 == 192 && b2 == 168) ||
@@ -12702,6 +12912,9 @@ if (changed)
 			}
 		}
 		return best;
+#else
+		return LinuxGetLanAddress(g_app.webPort);
+#endif
 	}
 
 	void SendHttpResponse(SOCKET socket, int status, const char* statusText,
@@ -13584,13 +13797,22 @@ if (changed)
 			job.ok = true;
 			break;
 		}
+#ifdef _WIN32
 		SetEvent(job.done);
+#else
+		{
+			std::lock_guard lock(job.doneMutex);
+			job.finished = true;
+		}
+		job.doneCv.notify_one();
+#endif
 	}
 
 	// Posts a fully-populated job to the UI thread and waits (bounded) for
 	// its JSON result. Ownership of the job stays in this thread.
 	std::string DispatchWebJobObj(HWND window, WebJob& job)
 	{
+#ifdef _WIN32
 		job.done = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 		if (!job.done)
 			return ErrJson(L"Could not create a job event.");
@@ -13605,6 +13827,17 @@ if (changed)
 		if (waited != WAIT_OBJECT_0 || job.result.empty())
 			return ErrJson(L"Timed out talking to the desktop app.");
 		return job.result;
+#else
+		(void)window;
+		if (!LinuxPostWebJob(&job))
+			return ErrJson(L"The desktop app is shutting down.");
+		std::unique_lock lock(job.doneMutex);
+		const bool done = job.doneCv.wait_for(lock, std::chrono::milliseconds(8000),
+			[&job]() { return job.finished; });
+		if (!done || job.result.empty())
+			return ErrJson(L"Timed out talking to the desktop app.");
+		return job.result;
+#endif
 	}
 
 	// Sends a simple int-only operation to the UI thread and waits for its
@@ -13621,9 +13854,13 @@ if (changed)
 
 	void HandleHttpConnection(SOCKET socket, HWND window)
 	{
+#ifdef _WIN32
 		const DWORD receiveTimeout = 8000;
 		setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO,
 			reinterpret_cast<const char*>(&receiveTimeout), sizeof receiveTimeout);
+#else
+		LinuxSetSocketRecvTimeoutMs(socket, 8000);
+#endif
 
 		HttpRequest request;
 		if (!ReadHttpRequest(socket, request))
@@ -13812,11 +14049,15 @@ if (changed)
 	{
 		while (g_webRunning.load())
 		{
+#ifdef _WIN32
 			fd_set readSet;
 			FD_ZERO(&readSet);
 			FD_SET(listenSocket, &readSet);
 			timeval timeout{0, 200000}; // 200ms wake-up so shutdown is snappy
 			const int ready = select(0, &readSet, nullptr, nullptr, &timeout);
+#else
+			const int ready = LinuxSelectSocketRead(listenSocket, 200);
+#endif
 			if (ready == SOCKET_ERROR || ready == 0)
 				continue;
 
@@ -13842,7 +14083,7 @@ if (changed)
 		if (listenSocket == INVALID_SOCKET)
 			return false;
 
-		BOOL reuseAddress = TRUE;
+		int reuseAddress = 1;
 		setsockopt(listenSocket, SOL_SOCKET, SO_REUSEADDR,
 			reinterpret_cast<const char*>(&reuseAddress), sizeof reuseAddress);
 
@@ -13887,8 +14128,14 @@ if (changed)
 		{
 			if (!g_tickPending.exchange(true, std::memory_order_acq_rel))
 			{
+#ifdef _WIN32
 				if (!PostMessageW(window, kTickMessage, 0, 0))
 					g_tickPending.store(false, std::memory_order_release);
+#else
+				(void)window;
+				if (!LinuxPostTick())
+					g_tickPending.store(false, std::memory_order_release);
+#endif
 			}
 			Sleep(g_tickIntervalMs.load(std::memory_order_relaxed));
 		}
@@ -13910,6 +14157,65 @@ if (changed)
 			g_tickThread.join();
 	}
 
+	void HandlePortOpenRequest(HWND window, bool quickSwap, bool forceShow)
+	{
+		const DWORD now = GetTickCount();
+		if ((now - g_lastToggleTick) < 200)
+			return;
+		g_lastToggleTick = now;
+
+		if (forceShow)
+		{
+			g_selectWaitRelease = true;
+			ShowOverlay(window);
+			return;
+		}
+		if (quickSwap)
+		{
+			if (g_app.overlayVisible && !g_overlayHiding)
+			{
+				HideOverlay(window);
+			}
+			else if (g_app.peekSizeChoice != 0 && IsPeekInteractive())
+			{
+				if (g_peekShown && !g_peekHiding)
+				{
+					g_peekToggledOn = false;
+					HidePeekWindow(false);
+				}
+				else
+				{
+					g_peekToggledOn = true;
+					ShowPeekWindow();
+#ifdef _WIN32
+					if (HWND pcPort = FindPcPortWindow())
+						PostMessageW(pcPort, kPortPanelShown, reinterpret_cast<WPARAM>(window), 0);
+#endif
+				}
+			}
+			else
+			{
+				ToggleOverlay(window);
+			}
+		}
+		else
+		{
+			g_selectWaitRelease = true;
+			if (g_peekShown && !g_peekHiding)
+			{
+				g_app.slotIndex = g_app.peekSlotIndex;
+				g_peekToggledOn = false;
+				HidePeekWindow(true);
+				ShowOverlay(window);
+			}
+			else
+			{
+				ToggleOverlay(window);
+			}
+		}
+	}
+
+#ifdef _WIN32
 	void ApplyWindowCornerRadius(HWND window)
 	{
 		RECT rect{};
@@ -13937,62 +14243,10 @@ if (changed)
 			return DefWindowProcW(window, message, wParam, lParam);
 		case kPortControllerOpen:
 		case kPortShowMessage:
-		{
-			const DWORD now = GetTickCount();
-			if ((now - g_lastToggleTick) >= 200)
-			{
-				g_lastToggleTick = now;
-				const bool quickSwap = (message == kPortControllerOpen && lParam == 1);
-				if (message == kPortShowMessage)
-				{
-					g_selectWaitRelease = true;
-					ShowOverlay(window);
-				}
-				else if (quickSwap)
-				{
-					if (g_app.overlayVisible && !g_overlayHiding)
-					{
-						HideOverlay(window);
-					}
-					else if (g_app.peekSizeChoice != 0 && IsPeekInteractive())
-					{
-						if (g_peekShown && !g_peekHiding)
-						{
-							g_peekToggledOn = false;
-							HidePeekWindow(false);
-						}
-						else
-						{
-							g_peekToggledOn = true;
-							ShowPeekWindow();
-							if (HWND pcPort = FindPcPortWindow())
-								PostMessageW(pcPort, kPortPanelShown, reinterpret_cast<WPARAM>(window), 0);
-						}
-					}
-					else
-					{
-						ToggleOverlay(window);
-					}
-				}
-				else
-				{
-					// Hold Select (lParam == 0): open full catalog directly (or close if already open).
-					g_selectWaitRelease = true;
-					if (g_peekShown && !g_peekHiding)
-					{
-						g_app.slotIndex = g_app.peekSlotIndex;
-						g_peekToggledOn = false;
-						HidePeekWindow(true);
-						ShowOverlay(window);
-					}
-					else
-					{
-						ToggleOverlay(window);
-					}
-				}
-			}
+			HandlePortOpenRequest(window,
+				message == kPortControllerOpen && lParam == 1,
+				message == kPortShowMessage);
 			return 0;
-		}
 		case kSyncSnapshotMessage:
 			SyncPadStateFromPort();
 			return 0;
@@ -14415,11 +14669,6 @@ if (changed)
 					ForceForegroundWindow(window);
 				}
 			}
-			// Polled rather than left to WM_ACTIVATEAPP alone: the Alt+Tab
-			// switcher and the Start menu take the foreground without that
-			// message reliably reaching a layered tool window. Anything in
-			// front that is not this process (or the native PC port in
-			// non-activating mode) means the player went elsewhere.
 			if (g_app.overlayVisible && !g_overlayHiding && !g_handingFocusBack)
 			{
 				const HWND foreground = GetForegroundWindow();
@@ -14575,6 +14824,321 @@ if (changed)
 			return DefWindowProcW(window, message, wParam, lParam);
 		}
 	}
+#else
+	void LinuxHandleKeyDown(UINT vk, UINT modifiers, bool isRepeat)
+	{
+		HWND window = g_mainWindow;
+		if (HandlePeekKeyDown(window, vk))
+			return;
+		if (g_app.capturingKeyIndex >= 0)
+		{
+			const size_t index = static_cast<size_t>(g_app.capturingKeyIndex);
+			if (vk == VK_ESCAPE)
+				CancelKeyCapture();
+			else if (vk == VK_BACK)
+				ApplyKeyBinding(index, kKeyActions[index].defaultKey);
+			else if (index == static_cast<size_t>(KeyAction::SneakPeek) &&
+				(vk == VK_LSHIFT || vk == VK_RSHIFT || vk == VK_LCONTROL || vk == VK_RCONTROL))
+				ApplyKeyBinding(index, vk);
+			else if (!IsModifierKey(vk))
+				ApplyKeyBinding(index, vk);
+			InvalidateRect(window, nullptr, FALSE);
+			return;
+		}
+		if (g_app.capturingBindingIndex >= 0)
+		{
+			if (vk == VK_ESCAPE)
+				CancelBindingCapture();
+			InvalidateRect(window, nullptr, FALSE);
+			return;
+		}
+		if (g_app.capturingShortcut)
+		{
+			if (vk == VK_ESCAPE)
+			{
+				CancelShortcutCapture();
+			}
+			else if (!IsModifierKey(vk))
+			{
+				if (modifiers == 0)
+				{
+					g_app.status = L"Add Ctrl, Alt, Shift, or Win. A bare key would take over "
+						L"that key everywhere on your PC while this app is running.";
+				}
+				else
+				{
+					ApplyKeyboardShortcut(window, modifiers, vk);
+				}
+			}
+			InvalidateRect(window, nullptr, FALSE);
+			return;
+		}
+
+		g_app.lastInputWasKeyboard = true;
+		KeyAction keyAction = KeyActionFor(vk);
+		if (keyAction == KeyAction::Count && vk == VK_ESCAPE)
+			keyAction = KeyAction::Back;
+		switch (keyAction)
+		{
+		case KeyAction::Up: Navigate(-1); break;
+		case KeyAction::Down: Navigate(1); break;
+		case KeyAction::Left:
+			if (g_app.screen != Screen::Settings || !isRepeat)
+				NavigateGrid(-1, 0);
+			break;
+		case KeyAction::Right:
+			if (g_app.screen != Screen::Settings || !isRepeat)
+				NavigateGrid(1, 0);
+			break;
+		case KeyAction::Confirm: Confirm(); break;
+		case KeyAction::Back: Back(window); break;
+		case KeyAction::SettingsFavorite:
+			if (g_app.screen == Screen::PadViewer)
+				g_app.screen = Screen::Settings;
+			else if (g_app.screen == Screen::RosterList && !g_app.reorganizingRoster)
+				ToggleFavoriteForFocusedRoster();
+			else if (g_app.screen == Screen::PlusPicker)
+				ToggleFavoriteForFocusedPlusBuild();
+			else if (g_app.screen == Screen::FranchiseList &&
+				g_app.franchiseSort == AppState::FranchiseSort::Abilities)
+				CycleAbilityFilter(+1);
+			break;
+		case KeyAction::MoveOrganize:
+			if (g_app.screen == Screen::PadViewer && !g_app.selectingMoveDestination)
+				BeginMoveFromSelectedPad();
+			else if (g_app.screen == Screen::RosterList &&
+				(g_app.virtualTile == VirtualTile::Favorites || g_app.virtualTile == VirtualTile::Custom) &&
+				!g_app.reorganizingRoster)
+				BeginRosterReorganize();
+			else if (g_app.screen == Screen::FranchiseList &&
+				g_app.virtualTile == VirtualTile::None && !g_app.reorganizingFranchise)
+				BeginFranchiseReorganize();
+			break;
+		case KeyAction::QuickLoad:
+			if (g_app.screen == Screen::PadViewer && !g_app.selectingMoveDestination)
+				OpenBrowseScreen();
+			break;
+		case KeyAction::QuickClear:
+			if (g_app.screen == Screen::PadViewer && !g_app.selectingMoveDestination)
+			{
+				if (g_app.padState[g_app.slotIndex].occupied)
+					ClearSlot(g_app.slotIndex, true);
+				else
+					g_app.status = L"There is nothing tracked on that pad to clear.";
+			}
+			break;
+		case KeyAction::LedDemo:
+			if (g_app.screen == Screen::PadViewer)
+				ToggleLedDemo();
+			break;
+		case KeyAction::Abilities:
+			g_keyboardAbilitiesPeekHeld = true;
+			break;
+		case KeyAction::PrevSort:
+			if (IsFranchiseSortBrowseActive())
+				CycleFranchiseSort(-1);
+			break;
+		case KeyAction::NextSort:
+			if (IsFranchiseSortBrowseActive())
+				CycleFranchiseSort(+1);
+			break;
+		default:
+			break;
+		}
+		InvalidateRect(window, nullptr, FALSE);
+	}
+
+	void LinuxHandleKeyUp(UINT vk)
+	{
+		if (vk == g_app.keyBindings[static_cast<size_t>(KeyAction::Abilities)])
+		{
+			g_keyboardAbilitiesPeekHeld = false;
+			InvalidateRect(g_mainWindow, nullptr, FALSE);
+		}
+	}
+
+	void LinuxHandleMouseMove(int clientX, int clientY)
+	{
+		const POINT point = LayoutPointFromClient(POINT{clientX, clientY});
+		const int hoveredAction = ActionButtonIndexAt(point);
+		if (hoveredAction != g_app.hoveredPadActionIndex)
+		{
+			g_app.hoveredPadActionIndex = hoveredAction;
+			InvalidateRect(g_mainWindow, nullptr, FALSE);
+		}
+	}
+
+	void LinuxHandleMousePress(int clientX, int clientY)
+	{
+		const POINT point = LayoutPointFromClient(POINT{clientX, clientY});
+		const int actionIndex = ActionButtonIndexAt(point);
+		if (actionIndex >= 0)
+		{
+			g_app.pressedPadActionIndex = actionIndex;
+			g_app.padActionIndex = static_cast<size_t>(actionIndex);
+			InvalidateRect(g_mainWindow, nullptr, FALSE);
+		}
+	}
+
+	void LinuxHandleMouseRelease(int clientX, int clientY)
+	{
+		const POINT point = LayoutPointFromClient(POINT{clientX, clientY});
+		const int actionIndex = ActionButtonIndexAt(point);
+		if (g_app.pressedPadActionIndex >= 0)
+		{
+			const bool activate = actionIndex == g_app.pressedPadActionIndex;
+			g_app.pressedPadActionIndex = -1;
+			if (activate)
+			{
+				g_app.padActionIndex = static_cast<size_t>(actionIndex);
+				Confirm();
+			}
+			InvalidateRect(g_mainWindow, nullptr, FALSE);
+			return;
+		}
+
+		for (size_t index = 0; index < kPadCells.size(); ++index)
+		{
+			if (!PtInRect(&kPadCells[index], point))
+				continue;
+			g_app.slotIndex = index;
+			g_app.hoveredPadActionIndex = -1;
+			PlaySelectSound();
+			if (g_app.screen == Screen::PadViewer && g_app.selectingMoveDestination)
+				MoveToDestination(index);
+			else if (g_app.screen == Screen::PadViewer || g_app.screen == Screen::PadAction)
+			{
+				g_app.screen = Screen::PadAction;
+				g_app.padActionIndex = 0;
+			}
+			InvalidateRect(g_mainWindow, nullptr, FALSE);
+			return;
+		}
+	}
+
+	void LinuxHandleMouseLeave()
+	{
+		if (g_app.hoveredPadActionIndex != -1 || g_app.pressedPadActionIndex != -1)
+		{
+			g_app.hoveredPadActionIndex = -1;
+			g_app.pressedPadActionIndex = -1;
+			InvalidateRect(g_mainWindow, nullptr, FALSE);
+		}
+	}
+
+	void LinuxHandleCopyWebAddress()
+	{
+		if (g_app.webEnabled)
+		{
+			const std::wstring fresh = GetLanAddress();
+			if (!fresh.empty())
+				g_app.webUrl = fresh;
+			else if (g_app.webUrl.empty())
+				g_app.webUrl = L"http://<this-pc-lan-ip>:" + std::to_wstring(g_app.webPort) + L"/";
+			if (!g_app.webUrl.empty())
+			{
+				CopyTextToClipboard(g_app.webUrl);
+				g_app.status = L"Web remote address copied: " + g_app.webUrl;
+			}
+			else
+			{
+				g_app.status = L"Web remote is on, but no LAN address was found.";
+			}
+		}
+		else
+		{
+			g_app.status = L"Web remote is disabled. Enable it from Settings.";
+		}
+		InvalidateRect(g_mainWindow, nullptr, FALSE);
+	}
+
+	void LinuxHandleTick()
+	{
+		HWND window = g_mainWindow;
+		if (g_parentPid > 1)
+		{
+			static DWORD s_lastParentCheck = 0;
+			const DWORD now = GetTickCount();
+			if (now - s_lastParentCheck >= 500)
+			{
+				s_lastParentCheck = now;
+				if (!LinuxIsParentProcessAlive(g_parentPid))
+				{
+					LinuxQuitEventLoop();
+					return;
+				}
+			}
+		}
+		if (g_focusRetryTicks > 0)
+		{
+			if (!g_app.overlayVisible || g_overlayHiding || LinuxIsMainWindowFocused())
+			{
+				g_focusRetryTicks = 0;
+				if (LinuxIsMainWindowFocused())
+					g_hadFocusSinceShow = true;
+			}
+			else
+			{
+				--g_focusRetryTicks;
+				LinuxFocusMainWindow();
+			}
+		}
+
+		g_tickPending.store(false, std::memory_order_release);
+
+		PollController(window);
+		SyncScreenTransition();
+		SyncSelectionTap();
+		SyncStatusToast();
+
+		const bool ledAnimating = AdvanceLedAnimation();
+		if (g_app.overlayVisible)
+		{
+			static DWORD lastAnimationFrame = 0;
+			static int lastPulseStep = -1;
+			const bool pulsing = ScreenHasPulsingFocus();
+			const int pulseStep = pulsing ? FocusPulseStep() : -1;
+			const bool abilitiesPeekSettling = g_abilitiesPeekShown &&
+				std::fabs(AbilitiesPeekShownFraction() - g_abilitiesPeekLastPaintFraction) > 0.01f;
+			const bool continuous = ledAnimating || ScreenTransitionActive() ||
+				WindowFadeActive() || SelectionTapActive() || StatusToastActive() ||
+				AbilitiesPeekFadeActive() || abilitiesPeekSettling;
+			if (continuous || (pulsing && pulseStep != lastPulseStep))
+			{
+				constexpr DWORD kMinAnimationFrameMs = 16;
+				const DWORD now = GetTickCount();
+				if (now - lastAnimationFrame >= kMinAnimationFrameMs)
+				{
+					lastAnimationFrame = now;
+					lastPulseStep = pulseStep;
+					InvalidateRect(window, nullptr, FALSE);
+				}
+			}
+		}
+
+		if (g_peekShown)
+		{
+			static DWORD lastPeekFrame = 0;
+			static uint64_t lastPeekSignature = 0;
+			const uint64_t signature = PeekContentSignature();
+			if (PeekFadeActive() || signature != lastPeekSignature)
+			{
+				constexpr DWORD kMinPeekFrameMs = 16;
+				const DWORD now = GetTickCount();
+				if (now - lastPeekFrame >= kMinPeekFrameMs)
+				{
+					lastPeekFrame = now;
+					lastPeekSignature = signature;
+					PaintPeekWindow(g_peekWindow);
+				}
+			}
+			FinishPeekHide();
+		}
+
+		if (g_overlayHiding && !WindowFadeActive())
+			FinishOverlayHide(window);
+	}
+#endif
 }
 
 	// Loads gamecontrollerdb.txt from the exe's own directory, if present.
@@ -14584,6 +15148,7 @@ if (changed)
 	// generated by SDL's mapping tools). Missing file is a silent no-op.
 	void LoadExtraControllerMappings()
 	{
+#ifdef _WIN32
 		wchar_t modulePath[MAX_PATH];
 		if (GetModuleFileNameW(nullptr, modulePath, MAX_PATH) == 0)
 			return;
@@ -14596,8 +15161,21 @@ if (changed)
 		if (WideCharToMultiByte(CP_UTF8, 0, dbPath.c_str(), -1, utf8Path,
 				static_cast<int>(sizeof(utf8Path)), nullptr, nullptr) > 0)
 			SDL_GameControllerAddMappingsFromFile(utf8Path);
+#else
+		std::error_code ec;
+		for (const auto& dir : {LinuxGetExecutablePath().parent_path(), GetExecutableDirectory()})
+		{
+			const auto dbPath = dir / "gamecontrollerdb.txt";
+			if (std::filesystem::is_regular_file(dbPath, ec))
+			{
+				SDL_GameControllerAddMappingsFromFile(dbPath.c_str());
+				return;
+			}
+		}
+#endif
 	}
 
+#ifdef _WIN32
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 {
 	// Single instance: the named mutex survives as long as this process, so a
@@ -14784,7 +15362,7 @@ g_app.status = std::to_wstring(embeddedTags) +
 	StartTickThread(window);
 
 	// Start the LED mirror poll: it reports the running game's pad glows so the
-	// overlay lights up like a physical toypad. It only talks when the game is up,
+	// overlay lights up like a physical toypad. It only talks when Cemu is up,
 	// and not at all when the Settings screen's "Toypad LEDs" row is Off.
 	if (g_app.ledMirrorEnabled)
 		StartLedPoll(window);
@@ -14832,3 +15410,231 @@ g_app.status = std::to_wstring(embeddedTags) +
 	WSACleanup();
 	return static_cast<int>(message.wParam);
 }
+#else
+int main(int argc, char** argv)
+{
+	for (int i = 1; i < argc; ++i)
+	{
+		const std::string arg = argv[i];
+		if (arg == "-h" || arg == "--help")
+		{
+			std::printf(
+				"LegoToypad %s (Linux)\n"
+				"Controller-driven LEGO Dimensions Toypad companion for LEGO Dimensions PC, Cemu, RPCS3, shadPS4, and Xenia.\n\n"
+				"Usage: LegoToypad [options]\n"
+				"  --show              Show the full overlay immediately (or show the running instance)\n"
+				"  --quick             Toggle the interactive Quick-Swap Sneak Peek HUD\n"
+				"  --toggle            Toggle the running instance's overlay\n"
+				"  --hide              Hide the running instance's overlay\n"
+				"  --hidden            Start hidden in system tray\n"
+				"  --background        Start hidden in system tray\n"
+				"  --port <N>          Override Toypad listener TCP port (default 9191)\n"
+				"  --parent-pid <PID>  Exit automatically when the parent game process terminates\n"
+				"  --quit              Exit the running instance\n"
+				"  -h, --help          Show this help message\n",
+				Utf8FromWide(kAppVersion).c_str());
+			return 0;
+		}
+	}
+
+	LinuxCliOptions cli{};
+	if (!LinuxAcquireSingleInstance(argc, argv, cli))
+		return 0;
+	g_parentPid = cli.parentPid;
+
+	if (!LinuxInitApplication(argc, argv))
+	{
+		LinuxReleaseSingleInstance();
+		return 1;
+	}
+
+	Gdiplus::GdiplusStartupInput gdiplusStartupInput;
+	Gdiplus::GdiplusStartup(&g_gdiplusToken, &gdiplusStartupInput, nullptr);
+
+	PrewarmAbilityIcons();
+
+	SDL_SetHint("SDL_NO_SIGNAL_HANDLERS", "1");
+	SDL_SetHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
+	SDL_SetHint("SDL_JOYSTICK_HIDAPI", "1");
+	SDL_SetHint("SDL_JOYSTICK_HIDAPI_PS3", "1");
+	SDL_SetHint("SDL_JOYSTICK_HIDAPI_PS4", "1");
+	SDL_SetHint("SDL_JOYSTICK_HIDAPI_PS5", "1");
+	SDL_SetHint("SDL_JOYSTICK_HIDAPI_SWITCH", "1");
+	SDL_SetHint("SDL_JOYSTICK_HIDAPI_JOY_CONS", "1");
+	SDL_SetHint("SDL_JOYSTICK_HIDAPI_COMBINE_JOY_CONS", "1");
+	SDL_SetHint("SDL_GAMECONTROLLER_USE_BUTTON_LABELS", "1");
+
+	if (SDL_Init(SDL_INIT_GAMECONTROLLER) != 0)
+	{
+		Gdiplus::GdiplusShutdown(g_gdiplusToken);
+		LinuxReleaseSingleInstance();
+		return 1;
+	}
+	LoadExtraControllerMappings();
+
+	LoadUIFont();
+
+	EnsureDefaultIniExists();
+	BuildPadSkinList();
+	BuildCustomTagList();
+	ApplyCustomOrderFromIni();
+	g_app.port = cli.portOverride != 0 ? cli.portOverride : ReadPort();
+	BuildTagIdLookup();
+	LoadShortcutFromIni();
+	LoadInputSettingsFromIni();
+	LoadWindowSettingsFromIni();
+	LoadKeyBindingsFromIni();
+	LoadWebSettingsFromIni();
+	LoadFavoritesFromIni();
+	LoadFranchiseOrderFromIni();
+	RebuildFranchiseDisplay();
+
+	size_t embeddedTags = 0;
+	for (size_t i = 0; i < kFranchiseCount; ++i)
+	{
+		embeddedTags += kFranchises[i].characters.size();
+		for (const auto& vehicle : kFranchises[i].vehicles)
+			embeddedTags += vehicle.builds.size();
+	}
+	g_app.status = std::to_wstring(embeddedTags) +
+		L" tags embedded. Listener port: " + std::to_wstring(g_app.port) +
+		L" | Toggle: " + DescribeShortcut() +
+		L" | Confirm: " + DescribeConfirmButtonMode() +
+		L" | Background: " + DescribeBackgroundChoice() +
+		L" | Buttons: " + DescribeButtonStyle() +
+		L" | Web remote: " + (g_app.webEnabled ? L"on" : L"off");
+
+	LinuxPlatformCallbacks cb;
+	cb.onPaintMain = [](uint8_t* bgraBits, int w, int h, uint8_t& alphaOut) {
+		PaintMainToBuffer(bgraBits, w, h, alphaOut);
+	};
+	cb.onPaintPeek = [](uint8_t* bgraBits, int w, int h, uint8_t& alphaOut) {
+		alphaOut = PeekAlpha();
+		if (g_peekShown)
+			RenderPeekFrameToBits(bgraBits, w, h);
+	};
+	cb.onTick = []() { LinuxHandleTick(); };
+	cb.onKeyDown = [](UINT vk, UINT mods, bool isRepeat) { LinuxHandleKeyDown(vk, mods, isRepeat); };
+	cb.onKeyUp = [](UINT vk) { LinuxHandleKeyUp(vk); };
+	cb.onMouseMove = [](int cx, int cy, int, int) { LinuxHandleMouseMove(cx, cy); };
+	cb.onMousePress = [](int cx, int cy, int, int) { LinuxHandleMousePress(cx, cy); };
+	cb.onMouseRelease = [](int cx, int cy, int, int) { LinuxHandleMouseRelease(cx, cy); };
+	cb.onMouseLeave = []() { LinuxHandleMouseLeave(); };
+	cb.onFocusLost = []() {
+		if (g_app.overlayVisible && !g_overlayHiding && !g_handingFocusBack && g_hadFocusSinceShow)
+		{
+			g_focusRetryTicks = 0;
+			g_returnFocusOnHide = false;
+			HideOverlay(g_mainWindow);
+		}
+	};
+	cb.onGlobalToggle = []() { ToggleOverlay(g_mainWindow); };
+	cb.onPortOpenRequest = [](bool quickSwap) {
+		HandlePortOpenRequest(g_mainWindow, quickSwap, false);
+	};
+	cb.onSyncSnapshot = []() { SyncPadStateFromPort(); };
+	cb.onTraySettings = []() {
+		if (!g_app.overlayVisible)
+			ShowOverlay(g_mainWindow);
+		g_app.screen = Screen::Settings;
+		InvalidateRect(g_mainWindow, nullptr, FALSE);
+	};
+	cb.onTrayCopyWebAddress = []() { LinuxHandleCopyWebAddress(); };
+	cb.onTrayExit = []() { LinuxQuitEventLoop(); };
+	cb.onWebJob = [](void* jobPtr) {
+		if (jobPtr)
+			HandleWebJob(*static_cast<WebJob*>(jobPtr));
+	};
+	cb.onLedFrame = [](void* framePtr) {
+		if (framePtr)
+		{
+			auto* frame = static_cast<LedPollFrame*>(framePtr);
+			ApplyLedFrame(*frame);
+			delete frame;
+		}
+	};
+	cb.isOverlayVisible = []() { return g_app.overlayVisible; };
+	cb.isDraggable = []() { return g_app.windowDraggable; };
+	cb.isWebEnabled = []() { return g_app.webEnabled; };
+	cb.actionIndexAt = [](int cx, int cy) {
+		return ActionButtonIndexAt(LayoutPointFromClient(POINT{cx, cy}));
+	};
+	cb.onWindowDraggedTo = [](int x, int y) {
+		g_app.savedWindowX = x;
+		g_app.savedWindowY = y;
+		g_app.hasSavedWindowPos = true;
+		SaveWindowSettingsToIni();
+	};
+	LinuxSetCallbacks(std::move(cb));
+
+	const int scaledRadius = std::max(4, (kWindowCornerRadius * g_app.windowScalePercent + 50) / 100);
+	HWND window = LinuxCreateMainWindow(ScaledOverlayWidth(), ScaledOverlayHeight(), scaledRadius);
+	if (!window)
+	{
+		ReleaseGlossCache();
+		ReleaseAssetImages();
+		ReleasePadDiskBitmaps();
+		ReleaseCustomPortraitBitmaps();
+		UnloadUIFont();
+		SDL_Quit();
+		Gdiplus::GdiplusShutdown(g_gdiplusToken);
+		LinuxReleaseSingleInstance();
+		return 1;
+	}
+	g_mainWindow = window;
+	g_peekWindow = LinuxCreatePeekWindow();
+
+	AddTrayIcon(window);
+	RegisterToggleHotkeyIfNeeded(window);
+	StartTickThread(window);
+
+	if (g_app.ledMirrorEnabled)
+		StartLedPoll(window);
+	// Initial portal state sync (populates figures restored from portal.json if game is already up).
+	SyncPadStateFromPort();
+
+	if (g_app.webEnabled)
+	{
+		if (StartWebServer(window))
+		{
+			g_app.webUrl = GetLanAddress();
+			if (g_app.webUrl.empty())
+				g_app.webUrl = L"http://<this-pc-lan-ip>:" + std::to_wstring(g_app.webPort) + L"/";
+			g_app.status = std::wstring(L"Web remote on: ") + g_app.webUrl + L" (Enable from Settings anytime)";
+		}
+		else
+		{
+			g_app.status = L"Web remote could not start (port " + std::to_wstring(g_app.webPort) +
+				L" busy or unavailable). Checking the firewall may be needed.";
+		}
+	}
+
+	if (cli.startVisible)
+		ShowOverlay(window);
+	else if (cli.startQuickSwap)
+		HandlePortOpenRequest(window, true, false);
+
+	const int exitCode = LinuxRunEventLoop();
+
+	StopTickThread();
+	HidePeekWindow(true);
+	StopUiSounds();
+	StopWebServer();
+	StopLedPoll();
+	{
+		std::lock_guard lock(g_socketMutex);
+		CloseCmdSocketLocked();
+	}
+	LinuxDestroyWindows();
+
+	ReleaseGlossCache();
+	ReleaseAssetImages();
+	ReleasePadDiskBitmaps();
+	ReleaseCustomPortraitBitmaps();
+	UnloadUIFont();
+	SDL_Quit();
+	Gdiplus::GdiplusShutdown(g_gdiplusToken);
+	LinuxShutdownApplication();
+	return exitCode;
+}
+#endif

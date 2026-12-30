@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=LegoToypad
+Comment=Controller-driven LEGO Dimensions Toypad companion for Cemu, RPCS3, shadPS4, and Xenia
+Exec=LegoToypad
+Icon=legotoypad
+Terminal=false
+Categories=Game;Utility;
+Keywords=lego;dimensions;toypad;cemu;rpcs3;shadps4;xenia;
+StartupNotify=false

@@ -136,6 +136,8 @@ the game was found. Without it, everything works as before.
 
 ## Build (from source)
 
+### Windows
+
 ```powershell
 cmake -S . -B build -A x64
 cmake --build build --config Release
@@ -149,5 +151,56 @@ cmake -S . -B build -G "MinGW Makefiles"
 cmake --build build --config Release
 ```
 
+### Linux
+
+All assets (tags, portraits, logos, wallpapers, pad skins, controller icons, SFX, font, and web remote UI) are embedded directly into the single `LegoToypad` executable, matching the Windows version with full UI and functional parity.
+
+#### Dependencies
+
+- CMake 3.20+, C++20 compiler (`g++` or `clang++`), Python 3
+- Qt 6 (`Qt6Core`, `Qt6Gui`, `Qt6Widgets`, `Qt6DBus`)
+- SDL2 (`sdl2` or `sdl2-compat`)
+- Optional (recommended):
+  - `layer-shell-qt` (`LayerShellQt`) for native Wayland overlay positioning and click-through Sneak Peek HUD (KDE Plasma, Hyprland, Sway, etc.)
+  - `libx11` + `libxext` (`XShape`) for X11 global hotkeys, focus return, and click-through Sneak Peek HUD
+
+Arch Linux:
+```bash
+sudo pacman -S cmake ninja qt6-base sdl2 layer-shell-qt libx11 libxext python
+```
+
+Ubuntu / Debian:
+```bash
+sudo apt install cmake ninja-build g++ python3 qt6-base-dev libsdl2-dev liblayershellqtinterface-dev libx11-dev libxext-dev
+```
+
+#### Build & Run
+
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+./build/LegoToypad
+```
+
+Optional system/user install (binary + `.desktop` launcher + icon):
+```bash
+cmake --install build --prefix ~/.local
+```
+
+#### Linux CLI & Desktop Notes
+
+- CLI control flags (also work via IPC when an instance is already running):
+  - `LegoToypad --show` — show the full overlay immediately
+  - `LegoToypad --quick` — toggle the interactive Quick-Swap Sneak Peek HUD
+  - `LegoToypad --toggle` — toggle the running instance (handy for binding in Sway/i3/Hyprland/DE shortcut settings)
+  - `LegoToypad --hide` — hide the overlay
+  - `LegoToypad --hidden` / `--background` — start hidden in the system tray
+  - `LegoToypad --port <N>` — override the Toypad listener port
+  - `LegoToypad --parent-pid <PID>` — exit automatically when the parent game exits
+  - `LegoToypad --quit` — exit cleanly
+- Native `lego-dimensions-pc` integration: listens on `/tmp/lego_toypad_ui.sock` (`SHOW` / `QUICK`), supports `kSnapshot` (`0x05`) portal sync and atomic `kSwap` (`0x07`) over persistent keep-alive TCP sockets, and publishes input-ownership state to `/tmp/lego_toypad_input_active`.
+- Global shortcuts: works automatically via `XGrabKey` on X11, XDG Desktop Portal `GlobalShortcuts` on Wayland (KDE Plasma, Hyprland, GNOME), and globally via SDL2 for controllers on both X11 and Wayland.
+- Data directory: portable next to the binary when run from a writable folder (same as Windows), or `$XDG_CONFIG_HOME/LegoToypad` (`~/.config/LegoToypad`) when installed into `/usr/bin` or `/usr/local/bin`.
+
 ## Notes
-- The exe is unsigned, so Windows SmartScreen will flag it on first launch. Click "More info" then "Run anyway."
+- On Windows, the exe is unsigned, so Windows SmartScreen will flag it on first launch. Click "More info" then "Run anyway."
