@@ -6,10 +6,59 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <orbis/Sysmodule.h>
 #include <orbis/libkernel.h>
 
 #include <Common.h>
+
+// Exact HDE64 ABI from GoldHEN_Plugins_SDK (declared with <stdint.h> so we do
+// not depend on <cstdint> / libc++ headers).
+namespace {
+
+constexpr uint32_t kHdeModrm    = 0x00000001u;
+constexpr uint32_t kHdeRelative = 0x00000200u;
+constexpr uint32_t kHdeError    = 0x00001000u;
+
+#pragma pack(push, 1)
+struct Hde64State {
+    uint8_t len;
+    uint8_t p_rep;
+    uint8_t p_lock;
+    uint8_t p_seg;
+    uint8_t p_66;
+    uint8_t p_67;
+    uint8_t rex;
+    uint8_t rex_w;
+    uint8_t rex_r;
+    uint8_t rex_x;
+    uint8_t rex_b;
+    uint8_t opcode;
+    uint8_t opcode2;
+    uint8_t modrm;
+    uint8_t modrm_mod;
+    uint8_t modrm_reg;
+    uint8_t modrm_rm;
+    uint8_t sib;
+    uint8_t sib_scale;
+    uint8_t sib_index;
+    uint8_t sib_base;
+    union {
+        uint8_t  imm8;
+        uint16_t imm16;
+        uint32_t imm32;
+        uint64_t imm64;
+    } imm;
+    union {
+        uint8_t  disp8;
+        uint16_t disp16;
+        uint32_t disp32;
+    } disp;
+    uint32_t flags;
+};
+#pragma pack(pop)
+
+extern "C" unsigned int hde64_disasm(const void* code, Hde64State* hs);
+
+} // namespace
 
 namespace LegoToypadPS4 {
 
@@ -136,22 +185,31 @@ TransferRing      g_pendingIn;
 TransferRing      g_completedOut;
 TransferRing      g_cancelledTx;
 bool              g_mutexesReady = false;
-bool              g_usbdHooksInstalled = false;
+volatile bool     g_usbdHooksInstalled = false;
+
+// Background watcher thread that waits for the game to load libSceUsbd.sprx
+// without touching libSceSysmodule.sprx.
+volatile bool g_watcherRunning = false;
+OrbisPthread  g_watcherThread{};
+bool          g_watcherStarted = false;
+
+// Shared RWX pool for call-original stubs (one sceKernelMmap allocation).
+constexpr size_t kStubPoolSize = 16384;
+uint8_t* g_stubPool = nullptr;
+size_t   g_stubPoolUsed = 0;
 
 // Function pointer for freeing transfers with SCE_USBD_TRANSFER_FREE_TRANSFER.
 using FreeTransferFn = void (*)(SceUsbdTransfer*);
 FreeTransferFn g_realFreeTransfer = nullptr;
 
-// Deferred hook on sceSysmoduleLoadModule (used when libSceUsbd.sprx is loaded
-// dynamically by the game after plugin_load finishes).
-Detour g_sysmoduleLoadDetour{};
-bool   g_sysmoduleLoadHooked = false;
-
-// Hook table for libSceUsbd.sprx.
-struct HookSlot {
+// Safe 5-byte relative (or 14-byte absolute) prologue hook with RIP-relative guard.
+struct SafeHook {
     const char* name;
     void*       hookFn;
-    Detour      detour;
+    void*       target;
+    void*       stub;
+    size_t      copiedLen;
+    uint8_t     origBytes[32];
     bool        active;
 };
 
@@ -202,11 +260,133 @@ enum HookIndex {
     kHookCount
 };
 
-HookSlot g_hooks[kHookCount]{};
+SafeHook g_hooks[kHookCount]{};
 
 template <typename FnType>
 inline FnType OrigFn(HookIndex idx) {
-    return reinterpret_cast<FnType>(g_hooks[idx].detour.StubPtr);
+    return reinterpret_cast<FnType>(g_hooks[idx].stub);
+}
+
+void WriteAbsJump64(uint8_t* dst, uint64_t targetAddr) {
+    dst[0] = 0xFF;
+    dst[1] = 0x25;
+    dst[2] = 0x00;
+    dst[3] = 0x00;
+    dst[4] = 0x00;
+    dst[5] = 0x00;
+    memcpy(dst + 6, &targetAddr, sizeof(targetAddr));
+}
+
+void FormatFirstBytes(const void* addr, char out[64]) {
+    const auto* b = static_cast<const uint8_t*>(addr);
+    snprintf(out, 64,
+             "%02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X %02X",
+             b[0], b[1], b[2], b[3], b[4], b[5], b[6],
+             b[7], b[8], b[9], b[10], b[11], b[12], b[13]);
+}
+
+bool InstallSafeHook(SafeHook* slot, void* targetFn) {
+    if (!slot || !targetFn || !slot->hookFn || !g_stubPool) {
+        return false;
+    }
+
+    const uint64_t targetAddr = reinterpret_cast<uint64_t>(targetFn);
+    const uint64_t hookAddr = reinterpret_cast<uint64_t>(slot->hookFn);
+    const int64_t relDiff = static_cast<int64_t>(hookAddr) - static_cast<int64_t>(targetAddr + 5u);
+    const bool canRel32 = (relDiff >= -0x7FFF0000LL && relDiff <= 0x7FFF0000LL);
+    const size_t minPatch = canRel32 ? 5u : 14u;
+
+    const auto* code = static_cast<const uint8_t*>(targetFn);
+
+    // Special case: if the function starts with a 5-byte relative jmp (0xE9),
+    // its original target is directly reachable without copying any prologue.
+    if (canRel32 && code[0] == 0xE9) {
+        int32_t origDisp = 0;
+        memcpy(&origDisp, code + 1, sizeof(origDisp));
+        const uint64_t origTarget = static_cast<uint64_t>(static_cast<int64_t>(targetAddr + 5u) + origDisp);
+
+        slot->target = targetFn;
+        slot->copiedLen = 5u;
+        memcpy(slot->origBytes, code, 5u);
+        slot->stub = reinterpret_cast<void*>(origTarget);
+
+        sceKernelMprotect(targetFn, 5u, VM_PROT_ALL);
+        uint8_t jmp5[5];
+        jmp5[0] = 0xE9;
+        const int32_t disp32 = static_cast<int32_t>(relDiff);
+        memcpy(jmp5 + 1, &disp32, sizeof(disp32));
+        memcpy(targetFn, jmp5, 5u);
+        slot->active = true;
+        LogPrintf("  Hooked %-34s @ %p (rel32 tail-jmp -> orig %p)\n",
+                  slot->name, targetFn, slot->stub);
+        return true;
+    }
+
+    size_t copied = 0;
+    while (copied < minPatch) {
+        Hde64State hs{};
+        const unsigned int len = hde64_disasm(code + copied, &hs);
+        if (len == 0 || (hs.flags & kHdeError) != 0) {
+            char hex[64];
+            FormatFirstBytes(targetFn, hex);
+            LogPrintf("  SKIP %-34s @ %p: disasm error [%s]\n", slot->name, targetFn, hex);
+            return false;
+        }
+        const bool isRipRel = ((hs.flags & kHdeModrm) != 0) && (hs.modrm_mod == 0) && (hs.modrm_rm == 5);
+        const bool isRelBranch = (hs.flags & kHdeRelative) != 0;
+        const bool isRetOrInt3 = (hs.opcode == 0xC3 || hs.opcode == 0xC2 || hs.opcode == 0xCC);
+        if (isRipRel || isRelBranch || isRetOrInt3) {
+            char hex[64];
+            FormatFirstBytes(targetFn, hex);
+            LogPrintf("  SKIP %-34s @ %p: unsafe insn at +%zu (rip=%d rel=%d ret=%d) [%s]\n",
+                      slot->name, targetFn, copied, isRipRel ? 1 : 0, isRelBranch ? 1 : 0,
+                      isRetOrInt3 ? 1 : 0, hex);
+            return false;
+        }
+        copied += len;
+        if (copied > sizeof(slot->origBytes)) {
+            LogPrintf("  SKIP %-34s @ %p: prologue too wide (%zu)\n", slot->name, targetFn, copied);
+            return false;
+        }
+    }
+
+    const size_t stubBytes = copied + 14u;
+    const size_t alignedUsed = (g_stubPoolUsed + 15u) & ~static_cast<size_t>(15u);
+    if (alignedUsed + stubBytes > kStubPoolSize) {
+        LogPrintf("  SKIP %-34s: stub pool full\n", slot->name);
+        return false;
+    }
+
+    uint8_t* stub = g_stubPool + alignedUsed;
+    g_stubPoolUsed = alignedUsed + stubBytes;
+
+    memcpy(stub, code, copied);
+    WriteAbsJump64(stub + copied, targetAddr + copied);
+
+    slot->target = targetFn;
+    slot->copiedLen = copied;
+    memcpy(slot->origBytes, code, copied);
+    slot->stub = stub;
+
+    sceKernelMprotect(targetFn, copied, VM_PROT_ALL);
+    if (canRel32) {
+        uint8_t patch[32];
+        memset(patch, 0x90, copied);
+        patch[0] = 0xE9;
+        const int32_t disp32 = static_cast<int32_t>(relDiff);
+        memcpy(patch + 1, &disp32, sizeof(disp32));
+        memcpy(targetFn, patch, copied);
+    } else {
+        uint8_t patch[32];
+        memset(patch, 0x90, copied);
+        WriteAbsJump64(patch, hookAddr);
+        memcpy(targetFn, patch, copied);
+    }
+
+    slot->active = true;
+    LogPrintf("  Hooked %-34s @ %p (%s, %zuB)\n",
+              slot->name, targetFn, canRel32 ? "rel32" : "abs64", copied);
+    return true;
 }
 
 void CompleteTransferNow(SceUsbdTransfer* tx, int32_t status, int32_t actualLen) {
@@ -791,10 +971,10 @@ int32_t sceUsbdHandleEventsLocked_hook(SceUsbdTimeval* tv) {
 }
 
 // -----------------------------------------------------------------------------
-// Module discovery and safe detour installation
+// Module discovery & background watcher
 // -----------------------------------------------------------------------------
 
-bool FindLoadedModuleHandle(const char* nameSubstring, int32_t* outHandle, bool logMatches) {
+bool FindLoadedModuleHandle(const char* nameSubstring, int32_t* outHandle, bool logAll) {
     OrbisKernelModule handles[256]{};
     size_t numModules = 0;
     const int32_t ret = sceKernelGetModuleList(handles, 256, &numModules);
@@ -802,7 +982,7 @@ bool FindLoadedModuleHandle(const char* nameSubstring, int32_t* outHandle, bool 
         LogPrintf("sceKernelGetModuleList failed: 0x%08x\n", ret);
         return false;
     }
-    if (logMatches) {
+    if (logAll) {
         LogPrintf("Loaded modules count: %zu\n", numModules);
     }
 
@@ -813,8 +993,7 @@ bool FindLoadedModuleHandle(const char* nameSubstring, int32_t* outHandle, bool 
         if (sceKernelGetModuleInfo(handles[i], &info) != 0) {
             continue;
         }
-        if (logMatches && (strstr(info.name, "Usb") || strstr(info.name, "usb") ||
-                           strstr(info.name, "Sysmodule") || strstr(info.name, "legotoypad"))) {
+        if (logAll) {
             LogPrintf("  mod[%u] %s @ %p\n", handles[i], info.name, info.segmentInfo[0].address);
         }
         if (!found && strstr(info.name, nameSubstring) != nullptr) {
@@ -827,21 +1006,23 @@ bool FindLoadedModuleHandle(const char* nameSubstring, int32_t* outHandle, bool 
     return found;
 }
 
-DetourMode ChooseDetourMode(const void* fnAddr) {
-    const auto* bytes = static_cast<const uint8_t*>(fnAddr);
-    for (size_t i = 0; i < 14; ++i) {
-        if (bytes[i] == 0xC3 || bytes[i] == 0xC2 || bytes[i] == 0xCC) {
-            return DetourMode_x32;
-        }
-    }
-    return DetourMode_x64;
-}
-
 bool HookUsbdModule(int32_t usbdHandle) {
     if (g_usbdHooksInstalled) {
         return true;
     }
-    LogPrintf("Hooking libSceUsbd (handle=%d)...\n", usbdHandle);
+
+    if (!g_stubPool) {
+        void* mapped = nullptr;
+        const int32_t mres = sceKernelMmap(0, kStubPoolSize, VM_PROT_ALL, 0x1000 | 0x2, -1, 0, &mapped);
+        if (mres < 0 || !mapped) {
+            LogPrintf("ERROR: sceKernelMmap stub pool failed (0x%08x)\n", mres);
+            return false;
+        }
+        g_stubPool = static_cast<uint8_t*>(mapped);
+        g_stubPoolUsed = 0;
+    }
+
+    LogPrintf("Hooking libSceUsbd (handle=%d, stubPool=%p)...\n", usbdHandle, g_stubPool);
 
     void* freeTxAddr = nullptr;
     if (sceKernelDlsym(usbdHandle, "sceUsbdFreeTransfer", &freeTxAddr) == 0 && freeTxAddr) {
@@ -851,6 +1032,9 @@ bool HookUsbdModule(int32_t usbdHandle) {
 #define REGISTER_HOOK(fn) \
     g_hooks[kHook_##fn].name = #fn; \
     g_hooks[kHook_##fn].hookFn = reinterpret_cast<void*>(&fn##_hook); \
+    g_hooks[kHook_##fn].target = nullptr; \
+    g_hooks[kHook_##fn].stub = nullptr; \
+    g_hooks[kHook_##fn].copiedLen = 0; \
     g_hooks[kHook_##fn].active = false;
 
     USBD_HOOK_ID_LIST(REGISTER_HOOK)
@@ -863,18 +1047,8 @@ bool HookUsbdModule(int32_t usbdHandle) {
             LogPrintf("  dlsym(%s) missing — skipped\n", g_hooks[i].name);
             continue;
         }
-        const DetourMode mode = ChooseDetourMode(symAddr);
-        Detour_Construct(&g_hooks[i].detour, mode);
-        void* stub = Detour_DetourFunction(&g_hooks[i].detour,
-                                           reinterpret_cast<uint64_t>(symAddr),
-                                           g_hooks[i].hookFn);
-        if (stub) {
-            g_hooks[i].active = true;
+        if (InstallSafeHook(&g_hooks[i], symAddr)) {
             ++hookedCount;
-            LogPrintf("  Hooked %-34s @ %p (%s)\n",
-                      g_hooks[i].name, symAddr, mode == DetourMode_x64 ? "x64" : "x32");
-        } else {
-            LogPrintf("  FAILED to hook %s @ %p\n", g_hooks[i].name, symAddr);
         }
     }
 
@@ -882,25 +1056,34 @@ bool HookUsbdModule(int32_t usbdHandle) {
     g_usbdHooksInstalled = g_hooks[kHook_sceUsbdGetDeviceList].active &&
                            g_hooks[kHook_sceUsbdOpen].active &&
                            (g_hooks[kHook_sceUsbdSubmitTransfer].active || g_hooks[kHook_sceUsbdInterruptTransfer].active);
+    if (g_usbdHooksInstalled) {
+        NotifyUser("LegoToypad PS4: USB hooked (%d/%d)", hookedCount, kHookCount);
+    } else {
+        NotifyUser("LegoToypad PS4: USB hooks incomplete (%d)", hookedCount);
+    }
     return g_usbdHooksInstalled;
 }
 
-int32_t sceSysmoduleLoadModule_hook(enum OrbisSysModule moduleId) {
-    auto orig = reinterpret_cast<int32_t (*)(enum OrbisSysModule)>(g_sysmoduleLoadDetour.StubPtr);
-    const int32_t ret = orig ? orig(moduleId) : -1;
-
-    if (moduleId == ORBIS_SYSMODULE_USBD) {
-        LogPrintf("Game called sceSysmoduleLoadModule(ORBIS_SYSMODULE_USBD) -> 0x%08x\n", ret);
-        if (ret == 0 && !g_usbdHooksInstalled) {
-            int32_t usbdHandle = -1;
-            if (FindLoadedModuleHandle("libSceUsbd", &usbdHandle, false)) {
-                HookUsbdModule(usbdHandle);
-            } else {
-                LogPrintf("WARNING: libSceUsbd not found in module list after LoadModule!\n");
-            }
+void* UsbdWatcherThreadMain(void* /*arg*/) {
+    LogPrintf("USBD watcher thread started (polling for libSceUsbd)...\n");
+    int ticks = 0;
+    while (g_watcherRunning && !g_usbdHooksInstalled) {
+        int32_t usbdHandle = -1;
+        if (FindLoadedModuleHandle("Usbd", &usbdHandle, false)) {
+            LogPrintf("Watcher detected libSceUsbd (handle=%d) after %d ms!\n", usbdHandle, ticks * 50);
+            HookUsbdModule(usbdHandle);
+            break;
+        }
+        sceKernelUsleep(50000u); // 50 ms
+        ++ticks;
+        if (ticks == 200) {
+            // After 10 seconds, dump loaded modules once to help diagnose if it has a different name.
+            LogPrintf("Watcher: libSceUsbd still not loaded after 10s, dumping modules:\n");
+            FindLoadedModuleHandle("Usbd", &usbdHandle, true);
         }
     }
-    return ret;
+    LogPrintf("USBD watcher thread exiting (hooked=%d)\n", g_usbdHooksInstalled ? 1 : 0);
+    return nullptr;
 }
 
 } // namespace
@@ -913,57 +1096,46 @@ bool InstallUsbdHooks() {
     }
 
     int32_t usbdHandle = -1;
-    if (FindLoadedModuleHandle("libSceUsbd", &usbdHandle, true)) {
+    if (FindLoadedModuleHandle("Usbd", &usbdHandle, false)) {
         LogPrintf("libSceUsbd already loaded at plugin_load (handle=%d)\n", usbdHandle);
         return HookUsbdModule(usbdHandle);
     }
 
-    // libSceUsbd is not loaded yet during _init_env — DO NOT force-load it here,
-    // as calling sceSysmoduleLoadModule inside libc _init_env can crash/deadlock.
-    // Instead, hook sceSysmoduleLoadModule and attach to libSceUsbd the instant
-    // the game itself loads ORBIS_SYSMODULE_USBD.
-    LogPrintf("libSceUsbd not loaded yet — hooking sceSysmoduleLoadModule for deferred attach\n");
-
-    int32_t sysmodHandle = -1;
-    void* loadModAddr = nullptr;
-    if (FindLoadedModuleHandle("libSceSysmodule", &sysmodHandle, false)) {
-        sceKernelDlsym(sysmodHandle, "sceSysmoduleLoadModule", &loadModAddr);
-    }
-    if (!loadModAddr) {
-        loadModAddr = reinterpret_cast<void*>(&sceSysmoduleLoadModule);
-    }
-
-    LogPrintf("Hooking sceSysmoduleLoadModule @ %p\n", loadModAddr);
-    const DetourMode mode = ChooseDetourMode(loadModAddr);
-    Detour_Construct(&g_sysmoduleLoadDetour, mode);
-    void* stub = Detour_DetourFunction(&g_sysmoduleLoadDetour,
-                                       reinterpret_cast<uint64_t>(loadModAddr),
-                                       reinterpret_cast<void*>(&sceSysmoduleLoadModule_hook));
-    if (!stub) {
-        LogPrintf("ERROR: failed to hook sceSysmoduleLoadModule\n");
+    LogPrintf("libSceUsbd not loaded yet — starting background watcher thread\n");
+    g_watcherRunning = true;
+    const int32_t res = scePthreadCreate(&g_watcherThread, nullptr, UsbdWatcherThreadMain, nullptr, "ltp_watch");
+    if (res != 0) {
+        LogPrintf("ERROR: failed to spawn USBD watcher thread (0x%08x)\n", res);
+        g_watcherRunning = false;
         return false;
     }
-    g_sysmoduleLoadHooked = true;
-    LogPrintf("Deferred hook on sceSysmoduleLoadModule installed (%s)\n",
-              mode == DetourMode_x64 ? "x64" : "x32");
+    g_watcherStarted = true;
     return true;
 }
 
 void RemoveUsbdHooks() {
-    GetToypad().WakeReaders();
-
-    if (g_sysmoduleLoadHooked) {
-        Detour_Destroy(&g_sysmoduleLoadDetour);
-        g_sysmoduleLoadHooked = false;
+    g_watcherRunning = false;
+    if (g_watcherStarted) {
+        scePthreadJoin(g_watcherThread, nullptr);
+        g_watcherStarted = false;
     }
 
+    GetToypad().WakeReaders();
+
     for (int i = kHookCount - 1; i >= 0; --i) {
-        if (g_hooks[i].active) {
-            Detour_Destroy(&g_hooks[i].detour);
+        if (g_hooks[i].active && g_hooks[i].target && g_hooks[i].copiedLen > 0) {
+            sceKernelMprotect(g_hooks[i].target, g_hooks[i].copiedLen, VM_PROT_ALL);
+            memcpy(g_hooks[i].target, g_hooks[i].origBytes, g_hooks[i].copiedLen);
             g_hooks[i].active = false;
         }
     }
     g_usbdHooksInstalled = false;
+
+    if (g_stubPool) {
+        sceKernelMunmap(g_stubPool, kStubPoolSize);
+        g_stubPool = nullptr;
+        g_stubPoolUsed = 0;
+    }
 
     if (g_mutexesReady) {
         scePthreadMutexDestroy(&g_listMutex);
