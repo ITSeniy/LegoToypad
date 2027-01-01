@@ -459,6 +459,9 @@ constexpr int kOverlayWidth = 900;
 		size_t settingsIndex = 0;
 		int settingsTopRow = 0; // first visible Settings row (scrolled list)
 		uint16_t port = 9191;
+		std::wstring listenerHost = L"127.0.0.1";
+		uint32_t listenerAddrNetOrder = htonl(INADDR_LOOPBACK);
+		bool IsRemoteListener() const { return listenerAddrNetOrder != htonl(INADDR_LOOPBACK); }
 		std::wstring status;
 
 		bool overlayVisible = false;
@@ -3328,6 +3331,47 @@ void UpdateInputOwnership(HWND window);
 		return configuredPort >= 1 && configuredPort <= 65535 ? static_cast<uint16_t>(configuredPort) : 9191;
 	}
 
+	void LoadListenerEndpointFromIni()
+	{
+		const auto iniPath = GetExecutableDirectory() / L"LegoToypad.ini";
+		g_app.port = ReadPort();
+		g_app.listenerHost = L"127.0.0.1";
+		g_app.listenerAddrNetOrder = htonl(INADDR_LOOPBACK);
+
+		std::array<wchar_t, 128> hostBuffer{};
+		GetPrivateProfileStringW(L"Listener", L"Host", L"127.0.0.1", hostBuffer.data(),
+			static_cast<DWORD>(hostBuffer.size()), iniPath.c_str());
+
+		std::wstring trimmed(hostBuffer.data());
+		while (!trimmed.empty() && std::iswspace(trimmed.front()))
+			trimmed.erase(trimmed.begin());
+		while (!trimmed.empty() && std::iswspace(trimmed.back()))
+			trimmed.pop_back();
+
+		if (trimmed.empty() || _wcsicmp(trimmed.c_str(), L"localhost") == 0)
+			return;
+
+		std::string asciiHost;
+		asciiHost.reserve(trimmed.size());
+		bool validAscii = true;
+		for (wchar_t ch : trimmed)
+		{
+			if (ch < 0x20 || ch > 0x7E)
+			{
+				validAscii = false;
+				break;
+			}
+			asciiHost.push_back(static_cast<char>(ch));
+		}
+
+		in_addr parsedAddr{};
+		if (validAscii && inet_pton(AF_INET, asciiHost.c_str(), &parsedAddr) == 1)
+		{
+			g_app.listenerHost = trimmed;
+			g_app.listenerAddrNetOrder = parsedAddr.s_addr;
+		}
+	}
+
 	void EnsureDefaultIniExists()
 	{
 		const auto iniPath = GetExecutableDirectory() / L"LegoToypad.ini";
@@ -3341,6 +3385,10 @@ void UpdateInputOwnership(HWND window);
 
 		file <<
 			"[Listener]\n"
+			"; IPv4 address of the Toypad listener. Leave as 127.0.0.1 for local PC\n"
+			"; emulators (Cemu, RPCS3, shadPS4, Xenia), or set your PS4's LAN IP\n"
+			"; (e.g. 192.168.1.42) when using the GoldHEN PS4 plugin.\n"
+			"Host=127.0.0.1\n"
 			"Port=9191\n"
 			"\n"
 			"; Optional. The app writes this section itself when you change the\n"
@@ -4229,6 +4277,9 @@ void UpdateInputOwnership(HWND window);
 	// listener - those accept in well under a millisecond - and still short
 	// enough that a missing one is a brief hitch, not a freeze.
 	constexpr int kSocketConnectTimeoutMs = 250;
+	// LAN targets (such as a jailbroken PS4 over Wi-Fi) need a bit more
+	// headroom than loopback so a momentary packet jitter doesn't fail a send.
+	constexpr int kRemoteSocketConnectTimeoutMs = 1000;
 
 	// connect() with a bounded wait instead of an unbounded one. The socket is
 	// switched to non-blocking only for the handshake and always restored to
@@ -4276,11 +4327,13 @@ void UpdateInputOwnership(HWND window);
 		sockaddr_in address{};
 		address.sin_family = AF_INET;
 		address.sin_port = htons(g_app.port);
-		address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-		if (!ConnectWithTimeout(clientSocket, address, kSocketConnectTimeoutMs))
+		address.sin_addr.s_addr = g_app.listenerAddrNetOrder;
+		const int connectTimeoutMs = g_app.IsRemoteListener() ? kRemoteSocketConnectTimeoutMs : kSocketConnectTimeoutMs;
+		if (!ConnectWithTimeout(clientSocket, address, connectTimeoutMs))
 		{
 			closesocket(clientSocket);
-			errorOut = L"Could not connect to the emulator. Enable the Toypad listener in Cemu, RPCS3, shadPS4, or Xenia first.";
+			errorOut = L"Could not connect to " + g_app.listenerHost + L":" + std::to_wstring(g_app.port) +
+				L". Check the Toypad listener (emulator or PS4 GoldHEN plugin).";
 			return false;
 		}
 
@@ -7597,6 +7650,7 @@ void UpdateInputOwnership(HWND window);
 	// than holding up the next LOAD/MOVE behind a 250ms wait.
 	constexpr int kLedPollConnectTimeoutMs = 60;
 	constexpr int kLedPollRecvTimeoutMs = 60;
+	constexpr int kRemoteLedPollTimeoutMs = 250;
 	// How long the poll keeps off the wire after a user LOAD/REMOVE/MOVE, giving
 	// the emulator and game an undisturbed window to register the pad change.
 	constexpr int kLedPollQuietAfterUserCommandMs = 250;
@@ -7693,15 +7747,16 @@ void UpdateInputOwnership(HWND window);
 		if (clientSocket == INVALID_SOCKET)
 			return;
 
-		DWORD recvTimeout = kLedPollRecvTimeoutMs;
+		const int connectTimeoutMs = g_app.IsRemoteListener() ? kRemoteLedPollTimeoutMs : kLedPollConnectTimeoutMs;
+		DWORD recvTimeout = static_cast<DWORD>(g_app.IsRemoteListener() ? kRemoteLedPollTimeoutMs : kLedPollRecvTimeoutMs);
 		setsockopt(clientSocket, SOL_SOCKET, SO_RCVTIMEO,
 			reinterpret_cast<const char*>(&recvTimeout), sizeof(recvTimeout));
 
 		sockaddr_in address{};
 		address.sin_family = AF_INET;
 		address.sin_port = htons(g_app.port);
-		address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-		if (!ConnectWithTimeout(clientSocket, address, kLedPollConnectTimeoutMs))
+		address.sin_addr.s_addr = g_app.listenerAddrNetOrder;
+		if (!ConnectWithTimeout(clientSocket, address, connectTimeoutMs))
 		{
 			closesocket(clientSocket);
 			return;
@@ -11707,6 +11762,7 @@ if (changed)
 		std::string out = "{";
 		out += "\"appName\":" + WJson(L"LEGO Dimensions Toypad") + ",";
 		out += "\"version\":" + WJson(kAppVersion) + ",";
+		out += "\"listenerHost\":" + WJson(g_app.listenerHost) + ",";
 		out += "\"listenerPort\":" + std::to_string(g_app.port) + ",";
 		out += "\"wordmark\":\"" + IdUrl(kWordmarkResourceId) + "\",";
 		out += "\"byMark\":\"" + IdUrl(kByHarrysofResourceId) + "\",";
@@ -13292,7 +13348,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 	// builds its display list.
 	BuildCustomTagList();
 	ApplyCustomOrderFromIni();
-	g_app.port = ReadPort();
+	LoadListenerEndpointFromIni();
 	LoadShortcutFromIni();
 	LoadInputSettingsFromIni();
 	LoadWindowSettingsFromIni();
@@ -13310,7 +13366,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 			embeddedTags += vehicle.builds.size();
 	}
 g_app.status = std::to_wstring(embeddedTags) +
-		L" tags embedded. Listener port: " + std::to_wstring(g_app.port) +
+		L" tags embedded. Listener: " + g_app.listenerHost + L":" + std::to_wstring(g_app.port) +
 		L" | Toggle: " + DescribeShortcut() +
 		L" | Confirm: " + DescribeConfirmButtonMode() +
 		L" | Background: " + DescribeBackgroundChoice() +

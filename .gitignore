@@ -1,2 +1,5 @@
 /build/
 *.user
+/ps4_plugin/build/
+/ps4_plugin/bin/
+/_deps/
