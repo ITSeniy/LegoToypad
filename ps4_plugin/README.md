@@ -1,6 +1,16 @@
 # LegoToypad PS4 (GoldHEN Plugin + Native DualShock 4 Overlay)
 
-GoldHEN `.prx` plugin that emulates the **LEGO Dimensions USB Toy Pad (`0x0E6F:0x0241`)** directly inside *LEGO Dimensions* on a jailbroken PS4 — with a **built-in native DualShock 4 overlay** matching the visual design of Windows *LegoToypad* (wallpapers, glass Toy Pad skins, 30 franchise logos, 315 circular portraits with colored rings, smooth anti-aliased SF Pro font, and DualShock 4 icons), plus the standard TCP listener on port **9191** for optional PC/phone control.
+GoldHEN `.prx` plugin that emulates the **LEGO Dimensions USB Toy Pad (`0x0E6F:0x0241`)** directly inside *LEGO Dimensions* on a jailbroken PS4 — with a **built-in native DualShock 4 overlay** achieving full visual & functional parity with Windows *LegoToypad*, plus the standard TCP listener on port **9191** for optional PC/phone control.
+
+---
+
+## Возможности оверлея PS4
+- **Полная графика Windows `LegoToypad` (`assets.pak`):** 8 обоев (`1280×720`), 3 скина Toy Pad (`Default` / `Old` / `Plain`), все 30 логотипов миров, все 315 круглых портретов с цветными кольцами, все 101 иконка способностей, сглаженный шрифт `SF Pro` и иконки DualShock 4.
+- **Сортировки (`L1` / `R1`):** `Default` (все 30 миров + Избранное), `Favorites`, `Starter` (стартовый набор), `Year 1`, `Year 2`, `Abilities` (браузер способностей с фильтром категорий по `△`) и `All Characters`.
+- **Мульти-сборки транспорта (`+`):** все 80 семейств транспорта сгруппированы (Build 1 + кнопка `+` для выбора 1/2/3 сборки).
+- **Способности (`R2` удержание):** удерживайте `R2` на занятом слоте Toy Pad, в ростере или в выборе сборок транспорта, чтобы мгновенно увидеть все способности фигурки.
+- **Избранное (`△`):** добавляйте любимых персонажей и транспорт в избранное (золотая звезда на портрете, сохраняется между запусками).
+- **Экран настроек (`△` на экране Toy Pad):** выбор обоев, скина Toy Pad, включение/выключение LED Mirror, 6-секундный тест LED Demo, Fast Loading (автозакрытие), сохранение апгрейдов транспорта, очистка всех 7 слотов, смена комбинации открытия и смена Confirm/Back (`X/O` или `O/X`). Все настройки и избранное сохраняются в `/data/LegoToypad/settings.ini`.
 
 ---
 
@@ -8,16 +18,11 @@ GoldHEN `.prx` plugin that emulates the **LEGO Dimensions USB Toy Pad (`0x0E6F:0
 
 1. Включите загрузчик плагинов в настройках GoldHEN:
    **GoldHEN → Plugin Settings → Enable Plugins Loader**.
-2. Скопируйте плагин по FTP в:
-   ```text
-   /data/GoldHEN/plugins/legotoypad_ps4.prx
-   ```
-3. Для полного графического интерфейса 1-в-1 с Windows-версией (обои, скины Toy Pad, 30 логотипов миров, 315 портретов, гладкий шрифт и иконки DualShock 4) скопируйте файл `assets.pak` по FTP в:
-   ```text
-   /data/LegoToypad/assets.pak
-   ```
+2. Скопируйте 2 файла по FTP:
+   - `legotoypad_ps4.prx` → `/data/GoldHEN/plugins/legotoypad_ps4.prx`
+   - `assets.pak` → `/data/LegoToypad/assets.pak`
    *(Если `assets.pak` не скопирован, плагин всё равно работает — автоматически включится встроенный векторный интерфейс.)*
-4. Добавьте в `/data/GoldHEN/plugins.ini`:
+3. Добавьте в `/data/GoldHEN/plugins.ini`:
    - **Европейская версия (EU — `CUSA01176`):**
      ```ini
      [CUSA01176]
@@ -28,42 +33,35 @@ GoldHEN `.prx` plugin that emulates the **LEGO Dimensions USB Toy Pad (`0x0E6F:0
      [CUSA00935]
      /data/GoldHEN/plugins/legotoypad_ps4.prx
      ```
-5. Запустите *LEGO Dimensions*. Появятся уведомления:
-   - `LegoToypad PS4: USB hooked (39/39)`
-   - `LegoToypad Overlay ready: press L3 + R3`
-   - `LegoToypad PS4 ready (TCP :9191)`
+4. Запустите *LEGO Dimensions*.
 
 ---
 
 ## Управление нативным оверлеем (DualShock 4)
 
-- **Открыть / закрыть оверлей:** нажмите одновременно **`L3 + R3`** (оба стика).
-  Пока оверлей открыт, ввод контроллера перехватывается и не уходит в игру.
-- **На экране Toy Pad (7 слотов + живая подсветка LED):**
+- **Открыть / закрыть оверлей:** **`L3 + R3`** (можно сменить в Настройках).
+- **На экране Toy Pad:**
   - `Крестовина / Левый стик` — выбор слота (3 / 1 / 3)
-  - **`Крестик (X)`** — открыть панель действий слота (`Load` / `Move` / `Clear`, как в Windows-версии)
-  - **`Квадрат (□)`** — быстро перенести фигурку на другой слот (поддержка головоломок с кейстоунами!)
-  - **`Треугольник (△)`** или **`L1`** — быстро убрать фигурку со слота
-  - **`R1`** — быстрый список всех персонажей по алфавиту
-  - **`OPTIONS`** — переключить автозакрытие оверлея после установки фигурки (`Auto-Close: ON/OFF`)
-  - **`Круг (O)`** или **`L3 + R3`** — вернуться в игру
+  - **`Крестик (X)`** — открыть панель действий слота (`Load` / `Move` / `Clear`)
+  - **`Квадрат (□)`** — быстро перенести фигурку на другой слот (поддержка кейстоунов)
+  - **`L1`** — быстро убрать фигурку со слота
+  - **`R1`** — быстро открыть выбор персонажа
+  - **`Треугольник (△)`** — открыть **Настройки**
+  - **`R2` (удерживать)** — просмотр способностей фигурки на выбранном слоте
+  - **`Круг (O)`** — закрыть оверлей / отменить перенос
+- **На экране Франшиз / Способностей:**
+  - **`L1` / `R1`** — переключение сортировки (`Default` / `Favorites` / `Starter` / `Year 1` / `Year 2` / `Abilities` / `All Characters`)
+  - **`Треугольник (△)`** *(в режиме Abilities)* — фильтр категории способностей (`All` / `Common` / `Uncommon` / `Exclusive` / `Vehicular` / `One-Timed`)
+- **На экране Ростера / Мульти-сборок (`+`):**
+  - **`Крестик (X)`** — поставить фигурку или открыть выбор сборок (`+`)
+  - **`Треугольник (△)`** — добавить/убрать из Избранного
+  - **`R2` (удерживать)** — просмотр способностей выбранной фигурки
 
 ---
 
-## Опционально: управление с ПК (`LegoToypad.exe`) или телефона
+## Файлы данных на PS4
 
-TCP-слушатель на порту `9191` работает параллельно с оверлеем. Если хотите управлять с ПК или телефона:
-1. В `LegoToypad.ini` на ПК укажите IP-адрес PS4:
-   ```ini
-   [Listener]
-   Host=192.168.x.x
-   Port=9191
-   ```
-2. Все действия синхронизируются с нативным оверлеем в реальном времени.
-
----
-
-## Сохранение транспорта и диагностика
-
-- **Апгрейды транспорта** автоматически сохраняются в `/data/LegoToypad/tags/`.
-- **Лог отладки:** `/data/LegoToypad/debug.log`.
+- `/data/LegoToypad/assets.pak` — графические ресурсы и шрифты
+- `/data/LegoToypad/settings.ini` — сохранённые настройки и избранное
+- `/data/LegoToypad/tags/` — сохранённые апгрейды транспорта
+- `/data/LegoToypad/debug.log` — лог отладки

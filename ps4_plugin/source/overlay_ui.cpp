@@ -2,6 +2,7 @@
 #include "plugin_log.h"
 #include "ps4_assets.h"
 #include "ps4_catalog.h"
+#include "ps4_settings.h"
 
 #include <fcntl.h>
 #include <stdarg.h>
@@ -21,8 +22,7 @@ constexpr const char* kSlotLabel[kMaxSlots] = {
     "Left - Lower L", "Left - Lower R", "Right - Lower L", "Right - Lower R"
 };
 
-// Natural 2D D-pad navigation table for the 7-slot 3/1/3 layout:
-// {Up, Down, Left, Right}
+// Natural 2D D-pad navigation table for the 7-slot 3/1/3 layout: {Up, Down, Left, Right}
 constexpr uint8_t kSlotNav[kMaxSlots][4] = {
     /* 0: Left Top    */ {0, 3, 2, 1},
     /* 1: Center      */ {1, 4, 0, 2},
@@ -52,7 +52,7 @@ constexpr PadCellRect kPadCells[kMaxSlots] = {
     {893, 430, 160, 160, false}, // 6 Right - lower right
 };
 
-// Grid layout constants (matching Windows LegoToypad proportions)
+// Franchise 4x4 grid constants
 constexpr int32_t kFranchiseCols = 4;
 constexpr int32_t kFranchiseVisibleRows = 4;
 constexpr int32_t kFranchiseOriginX = 82;
@@ -62,6 +62,17 @@ constexpr int32_t kFranchiseTileH = 116;
 constexpr int32_t kFranchiseGapX = 20;
 constexpr int32_t kFranchiseGapY = 14;
 
+// Ability 3x3 grid constants (matching Windows DrawAbilityGrid)
+constexpr int32_t kAbilityCols = 3;
+constexpr int32_t kAbilityVisibleRows = 3;
+constexpr int32_t kAbilityOriginX = 82;
+constexpr int32_t kAbilityOriginY = 136;
+constexpr int32_t kAbilityTileW = 354;
+constexpr int32_t kAbilityTileH = 110;
+constexpr int32_t kAbilityGapX = 27;
+constexpr int32_t kAbilityPitchY = 162;
+
+// Roster / Settings panel geometry
 constexpr int32_t kRosterCols = 5;
 constexpr int32_t kRosterVisibleRows = 3;
 constexpr int32_t kRosterPanelX = 72;
@@ -71,8 +82,46 @@ constexpr int32_t kRosterPanelH = 516;
 constexpr int32_t kRosterPitchX = 212;
 constexpr int32_t kRosterPitchY = 158;
 
-constexpr int32_t kAllCharCols = 6;
-constexpr int32_t kAllCharVisibleRows = 3;
+// Settings table rows (matches Windows categorized settings layout)
+enum class SettingRowId : uint8_t {
+    HeadAppearance = 0,
+    Wallpaper,
+    PadSkin,
+    LedMirror,
+    LedDemo,
+    HeadGameplay,
+    FastLoading,
+    WritableTags,
+    ClearAllPads,
+    HeadControls,
+    ToggleCombo,
+    SwapConfirmBack,
+    HeadSystem,
+    ResetDefaults,
+    Count,
+};
+
+constexpr uint8_t kSettingsRowCount = static_cast<uint8_t>(SettingRowId::Count);
+constexpr uint8_t kSettingsVisibleRows = 11;
+
+bool IsSettingsHeading(uint8_t rowIdx) {
+    const auto id = static_cast<SettingRowId>(rowIdx);
+    return id == SettingRowId::HeadAppearance ||
+           id == SettingRowId::HeadGameplay ||
+           id == SettingRowId::HeadControls ||
+           id == SettingRowId::HeadSystem;
+}
+
+const char* AbilitySectionLabel(uint8_t sec) {
+    switch (sec) {
+    case kAbilitySecCommon:    return "Common";
+    case kAbilitySecUncommon:  return "Uncommon";
+    case kAbilitySecExclusive: return "Exclusive";
+    case kAbilitySecVehicular: return "Vehicular";
+    case kAbilitySecOneTimed:  return "One-Timed";
+    default:                   return "All";
+    }
+}
 
 // Exact Windows signature glow & border colors
 inline constexpr uint32_t Rgb(uint8_t r, uint8_t g, uint8_t b) {
@@ -82,105 +131,60 @@ inline constexpr uint32_t Rgb(uint8_t r, uint8_t g, uint8_t b) {
 
 constexpr uint32_t kSelectionGlow   = Rgb(255, 72, 72);   // Windows LEGO red focus glow
 constexpr uint32_t kMoveSourceGlow  = Rgb(66, 157, 255);  // Windows portal blue move halo
+constexpr uint32_t kAbilityViolet   = Rgb(168, 120, 255); // Windows Abilities violet accent
+constexpr uint32_t kGoldStarColor   = Rgb(255, 212, 64);  // Favorites star & headings
 constexpr uint32_t kPadBorderIdle   = Rgb(106, 116, 134); // Soft slate edge
 
 // Compact 8x8 ASCII bitmap font (fallback when /data/LegoToypad/assets.pak is not installed).
 constexpr uint8_t kFont8x8[95][8] = {
-    {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00}, // ' '
-    {0x18,0x3C,0x3C,0x18,0x18,0x00,0x18,0x00}, // '!'
-    {0x66,0x66,0x24,0x00,0x00,0x00,0x00,0x00}, // '"'
-    {0x6C,0x6C,0xFE,0x6C,0xFE,0x6C,0x6C,0x00}, // '#'
-    {0x18,0x3E,0x60,0x3C,0x06,0x7C,0x18,0x00}, // '$'
-    {0x00,0xC6,0xCC,0x18,0x30,0x66,0xC6,0x00}, // '%'
-    {0x38,0x6C,0x38,0x76,0xDC,0xCC,0x76,0x00}, // '&'
-    {0x18,0x18,0x30,0x00,0x00,0x00,0x00,0x00}, // '''
-    {0x0C,0x18,0x30,0x30,0x30,0x18,0x0C,0x00}, // '('
-    {0x30,0x18,0x0C,0x0C,0x0C,0x18,0x30,0x00}, // ')'
-    {0x00,0x66,0x3C,0xFF,0x3C,0x66,0x00,0x00}, // '*'
-    {0x00,0x18,0x18,0x7E,0x18,0x18,0x00,0x00}, // '+'
-    {0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x30}, // ','
-    {0x00,0x00,0x00,0x7E,0x00,0x00,0x00,0x00}, // '-'
-    {0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x00}, // '.'
-    {0x06,0x0C,0x18,0x30,0x60,0xC0,0x80,0x00}, // '/'
-    {0x7C,0xC6,0xCE,0xDE,0xF6,0xE6,0x7C,0x00}, // '0'
-    {0x18,0x38,0x18,0x18,0x18,0x18,0x7E,0x00}, // '1'
-    {0x7C,0xC6,0x06,0x1C,0x30,0x66,0xFE,0x00}, // '2'
-    {0x7C,0xC6,0x06,0x3C,0x06,0xC6,0x7C,0x00}, // '3'
-    {0x1C,0x3C,0x6C,0xCC,0xFE,0x0C,0x1E,0x00}, // '4'
-    {0xFE,0xC0,0xFC,0x06,0x06,0xC6,0x7C,0x00}, // '5'
-    {0x38,0x60,0xC0,0xFC,0xC6,0xC6,0x7C,0x00}, // '6'
-    {0xFE,0xC6,0x0C,0x18,0x30,0x30,0x30,0x00}, // '7'
-    {0x7C,0xC6,0xC6,0x7C,0xC6,0xC6,0x7C,0x00}, // '8'
-    {0x7C,0xC6,0xC6,0x7E,0x06,0x0C,0x78,0x00}, // '9'
-    {0x00,0x18,0x18,0x00,0x00,0x18,0x18,0x00}, // ':'
-    {0x00,0x18,0x18,0x00,0x00,0x18,0x18,0x30}, // ';'
-    {0x0C,0x18,0x30,0x60,0x30,0x18,0x0C,0x00}, // '<'
-    {0x00,0x00,0x7E,0x00,0x00,0x7E,0x00,0x00}, // '='
-    {0x30,0x18,0x0C,0x06,0x0C,0x18,0x30,0x00}, // '>'
-    {0x7C,0xC6,0x0C,0x18,0x18,0x00,0x18,0x00}, // '?'
-    {0x7C,0xC6,0xDE,0xDE,0xDE,0xC0,0x78,0x00}, // '@'
-    {0x38,0x6C,0xC6,0xFE,0xC6,0xC6,0xC6,0x00}, // 'A'
-    {0xFC,0x66,0x66,0x7C,0x66,0x66,0xFC,0x00}, // 'B'
-    {0x3C,0x66,0xC0,0xC0,0xC0,0x66,0x3C,0x00}, // 'C'
-    {0xF8,0x6C,0x66,0x66,0x66,0x6C,0xF8,0x00}, // 'D'
-    {0xFE,0x62,0x68,0x78,0x68,0x62,0xFE,0x00}, // 'E'
-    {0xFE,0x62,0x68,0x78,0x68,0x60,0xF0,0x00}, // 'F'
-    {0x3C,0x66,0xC0,0xC0,0xCE,0x66,0x3E,0x00}, // 'G'
-    {0xC6,0xC6,0xC6,0xFE,0xC6,0xC6,0xC6,0x00}, // 'H'
-    {0x7E,0x18,0x18,0x18,0x18,0x18,0x7E,0x00}, // 'I'
-    {0x1E,0x0C,0x0C,0x0C,0xCC,0xCC,0x78,0x00}, // 'J'
-    {0xE6,0x66,0x6C,0x78,0x6C,0x66,0xE6,0x00}, // 'K'
-    {0xF0,0x60,0x60,0x60,0x62,0x66,0xFE,0x00}, // 'L'
-    {0xC6,0xEE,0xFE,0xFE,0xD6,0xC6,0xC6,0x00}, // 'M'
-    {0xC6,0xE6,0xF6,0xDE,0xCE,0xC6,0xC6,0x00}, // 'N'
-    {0x7C,0xC6,0xC6,0xC6,0xC6,0xC6,0x7C,0x00}, // 'O'
-    {0xFC,0x66,0x66,0x7C,0x60,0x60,0xF0,0x00}, // 'P'
-    {0x7C,0xC6,0xC6,0xC6,0xD6,0xCC,0x76,0x00}, // 'Q'
-    {0xFC,0x66,0x66,0x7C,0x6C,0x66,0xE6,0x00}, // 'R'
-    {0x7C,0xC6,0x60,0x38,0x0C,0xC6,0x7C,0x00}, // 'S'
-    {0xFE,0x5A,0x18,0x18,0x18,0x18,0x3C,0x00}, // 'T'
-    {0xC6,0xC6,0xC6,0xC6,0xC6,0xC6,0x7C,0x00}, // 'U'
-    {0xC6,0xC6,0xC6,0xC6,0x6C,0x38,0x10,0x00}, // 'V'
-    {0xC6,0xC6,0xC6,0xD6,0xFE,0xEE,0xC6,0x00}, // 'W'
-    {0xC6,0x6C,0x38,0x38,0x6C,0xC6,0xC6,0x00}, // 'X'
-    {0xC6,0xC6,0x6C,0x38,0x18,0x18,0x3C,0x00}, // 'Y'
-    {0xFE,0xC6,0x0C,0x18,0x30,0x66,0xFE,0x00}, // 'Z'
-    {0x3C,0x30,0x30,0x30,0x30,0x30,0x3C,0x00}, // '['
-    {0xC0,0x60,0x30,0x18,0x0C,0x06,0x02,0x00}, // '\'
-    {0x3C,0x0C,0x0C,0x0C,0x0C,0x0C,0x3C,0x00}, // ']'
-    {0x10,0x38,0x6C,0xC6,0x00,0x00,0x00,0x00}, // '^'
-    {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xFF}, // '_'
-    {0x30,0x18,0x0C,0x00,0x00,0x00,0x00,0x00}, // '`'
-    {0x00,0x00,0x78,0x0C,0x7C,0xCC,0x76,0x00}, // 'a'
-    {0xE0,0x60,0x7C,0x66,0x66,0x66,0xDC,0x00}, // 'b'
-    {0x00,0x00,0x7C,0xC6,0xC0,0xC6,0x7C,0x00}, // 'c'
-    {0x1C,0x0C,0x7C,0xCC,0xCC,0xCC,0x76,0x00}, // 'd'
-    {0x00,0x00,0x7C,0xC6,0xFE,0xC0,0x7C,0x00}, // 'e'
-    {0x38,0x6C,0x60,0xF8,0x60,0x60,0xF0,0x00}, // 'f'
-    {0x00,0x00,0x76,0xCC,0xCC,0x7C,0x0C,0x78}, // 'g'
-    {0xE0,0x60,0x6C,0x76,0x66,0x66,0xE6,0x00}, // 'h'
-    {0x18,0x00,0x38,0x18,0x18,0x18,0x3C,0x00}, // 'i'
-    {0x0C,0x00,0x1C,0x0C,0x0C,0xCC,0xCC,0x78}, // 'j'
-    {0xE0,0x60,0x66,0x6C,0x78,0x6C,0xE6,0x00}, // 'k'
-    {0x38,0x18,0x18,0x18,0x18,0x18,0x3C,0x00}, // 'l'
-    {0x00,0x00,0xEC,0xFE,0xD6,0xD6,0xC6,0x00}, // 'm'
-    {0x00,0x00,0xDC,0x66,0x66,0x66,0x66,0x00}, // 'n'
-    {0x00,0x00,0x7C,0xC6,0xC6,0xC6,0x7C,0x00}, // 'o'
-    {0x00,0x00,0xDC,0x66,0x66,0x7C,0x60,0xF0}, // 'p'
-    {0x00,0x00,0x76,0xCC,0xCC,0x7C,0x0C,0x1E}, // 'q'
-    {0x00,0x00,0xDC,0x76,0x60,0x60,0xF0,0x00}, // 'r'
-    {0x00,0x00,0x7C,0xC0,0x7C,0x06,0xFC,0x00}, // 's'
-    {0x30,0x30,0xFC,0x30,0x30,0x36,0x1C,0x00}, // 't'
-    {0x00,0x00,0xCC,0xCC,0xCC,0xCC,0x76,0x00}, // 'u'
-    {0x00,0x00,0xC6,0xC6,0x6C,0x38,0x10,0x00}, // 'v'
-    {0x00,0x00,0xC6,0xD6,0xD6,0xFE,0x6C,0x00}, // 'w'
-    {0x00,0x00,0xC6,0x6C,0x38,0x6C,0xC6,0x00}, // 'x'
-    {0x00,0x00,0xC6,0xC6,0xC6,0x7E,0x06,0x7C}, // 'y'
-    {0x00,0x00,0xFE,0x0C,0x38,0x60,0xFE,0x00}, // 'z'
-    {0x0E,0x18,0x18,0x70,0x18,0x18,0x0E,0x00}, // '{'
-    {0x18,0x18,0x18,0x00,0x18,0x18,0x18,0x00}, // '|'
-    {0x70,0x18,0x18,0x0E,0x18,0x18,0x70,0x00}, // '}'
-    {0x76,0xDC,0x00,0x00,0x00,0x00,0x00,0x00}, // '~'
+    {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00}, {0x18,0x3C,0x3C,0x18,0x18,0x00,0x18,0x00},
+    {0x66,0x66,0x24,0x00,0x00,0x00,0x00,0x00}, {0x6C,0x6C,0xFE,0x6C,0xFE,0x6C,0x6C,0x00},
+    {0x18,0x3E,0x60,0x3C,0x06,0x7C,0x18,0x00}, {0x00,0xC6,0xCC,0x18,0x30,0x66,0xC6,0x00},
+    {0x38,0x6C,0x38,0x76,0xDC,0xCC,0x76,0x00}, {0x18,0x18,0x30,0x00,0x00,0x00,0x00,0x00},
+    {0x0C,0x18,0x30,0x30,0x30,0x18,0x0C,0x00}, {0x30,0x18,0x0C,0x0C,0x0C,0x18,0x30,0x00},
+    {0x00,0x66,0x3C,0xFF,0x3C,0x66,0x00,0x00}, {0x00,0x18,0x18,0x7E,0x18,0x18,0x00,0x00},
+    {0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x30}, {0x00,0x00,0x00,0x7E,0x00,0x00,0x00,0x00},
+    {0x00,0x00,0x00,0x00,0x00,0x18,0x18,0x00}, {0x06,0x0C,0x18,0x30,0x60,0xC0,0x80,0x00},
+    {0x7C,0xC6,0xCE,0xDE,0xF6,0xE6,0x7C,0x00}, {0x18,0x38,0x18,0x18,0x18,0x18,0x7E,0x00},
+    {0x7C,0xC6,0x06,0x1C,0x30,0x66,0xFE,0x00}, {0x7C,0xC6,0x06,0x3C,0x06,0xC6,0x7C,0x00},
+    {0x1C,0x3C,0x6C,0xCC,0xFE,0x0C,0x1E,0x00}, {0xFE,0xC0,0xFC,0x06,0x06,0xC6,0x7C,0x00},
+    {0x38,0x60,0xC0,0xFC,0xC6,0xC6,0x7C,0x00}, {0xFE,0xC6,0x0C,0x18,0x30,0x30,0x30,0x00},
+    {0x7C,0xC6,0xC6,0x7C,0xC6,0xC6,0x7C,0x00}, {0x7C,0xC6,0xC6,0x7E,0x06,0x0C,0x78,0x00},
+    {0x00,0x18,0x18,0x00,0x00,0x18,0x18,0x00}, {0x00,0x18,0x18,0x00,0x00,0x18,0x18,0x30},
+    {0x0C,0x18,0x30,0x60,0x30,0x18,0x0C,0x00}, {0x00,0x00,0x7E,0x00,0x00,0x7E,0x00,0x00},
+    {0x30,0x18,0x0C,0x06,0x0C,0x18,0x30,0x00}, {0x7C,0xC6,0x0C,0x18,0x18,0x00,0x18,0x00},
+    {0x7C,0xC6,0xDE,0xDE,0xDE,0xC0,0x78,0x00}, {0x38,0x6C,0xC6,0xFE,0xC6,0xC6,0xC6,0x00},
+    {0xFC,0x66,0x66,0x7C,0x66,0x66,0xFC,0x00}, {0x3C,0x66,0xC0,0xC0,0xC0,0x66,0x3C,0x00},
+    {0xF8,0x6C,0x66,0x66,0x66,0x6C,0xF8,0x00}, {0xFE,0x62,0x68,0x78,0x68,0x62,0xFE,0x00},
+    {0xFE,0x62,0x68,0x78,0x68,0x60,0xF0,0x00}, {0x3C,0x66,0xC0,0xC0,0xCE,0x66,0x3E,0x00},
+    {0xC6,0xC6,0xC6,0xFE,0xC6,0xC6,0xC6,0x00}, {0x7E,0x18,0x18,0x18,0x18,0x18,0x7E,0x00},
+    {0x1E,0x0C,0x0C,0x0C,0xCC,0xCC,0x78,0x00}, {0xE6,0x66,0x6C,0x78,0x6C,0x66,0xE6,0x00},
+    {0xF0,0x60,0x60,0x60,0x62,0x66,0xFE,0x00}, {0xC6,0xEE,0xFE,0xFE,0xD6,0xC6,0xC6,0x00},
+    {0xC6,0xE6,0xF6,0xDE,0xCE,0xC6,0xC6,0x00}, {0x7C,0xC6,0xC6,0xC6,0xC6,0xC6,0x7C,0x00},
+    {0xFC,0x66,0x66,0x7C,0x60,0x60,0xF0,0x00}, {0x7C,0xC6,0xC6,0xC6,0xD6,0xCC,0x76,0x00},
+    {0xFC,0x66,0x66,0x7C,0x6C,0x66,0xE6,0x00}, {0x7C,0xC6,0x60,0x38,0x0C,0xC6,0x7C,0x00},
+    {0xFE,0x5A,0x18,0x18,0x18,0x18,0x3C,0x00}, {0xC6,0xC6,0xC6,0xC6,0xC6,0xC6,0x7C,0x00},
+    {0xC6,0xC6,0xC6,0xC6,0x6C,0x38,0x10,0x00}, {0xC6,0xC6,0xC6,0xD6,0xFE,0xEE,0xC6,0x00},
+    {0xC6,0x6C,0x38,0x38,0x6C,0xC6,0xC6,0x00}, {0xC6,0xC6,0x6C,0x38,0x18,0x18,0x3C,0x00},
+    {0xFE,0xC6,0x0C,0x18,0x30,0x66,0xFE,0x00}, {0x3C,0x30,0x30,0x30,0x30,0x30,0x3C,0x00},
+    {0xC0,0x60,0x30,0x18,0x0C,0x06,0x02,0x00}, {0x3C,0x0C,0x0C,0x0C,0x0C,0x0C,0x3C,0x00},
+    {0x10,0x38,0x6C,0xC6,0x00,0x00,0x00,0x00}, {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0xFF},
+    {0x30,0x18,0x0C,0x00,0x00,0x00,0x00,0x00}, {0x00,0x00,0x78,0x0C,0x7C,0xCC,0x76,0x00},
+    {0xE0,0x60,0x7C,0x66,0x66,0x66,0xDC,0x00}, {0x00,0x00,0x7C,0xC6,0xC0,0xC6,0x7C,0x00},
+    {0x1C,0x0C,0x7C,0xCC,0xCC,0xCC,0x76,0x00}, {0x00,0x00,0x7C,0xC6,0xFE,0xC0,0x7C,0x00},
+    {0x38,0x6C,0x60,0xF8,0x60,0x60,0xF0,0x00}, {0x00,0x00,0x76,0xCC,0xCC,0x7C,0x0C,0x78},
+    {0xE0,0x60,0x6C,0x76,0x66,0x66,0xE6,0x00}, {0x18,0x00,0x38,0x18,0x18,0x18,0x3C,0x00},
+    {0x0C,0x00,0x1C,0x0C,0x0C,0xCC,0xCC,0x78}, {0xE0,0x60,0x66,0x6C,0x78,0x6C,0xE6,0x00},
+    {0x38,0x18,0x18,0x18,0x18,0x18,0x3C,0x00}, {0x00,0x00,0xEC,0xFE,0xD6,0xD6,0xC6,0x00},
+    {0x00,0x00,0xDC,0x66,0x66,0x66,0x66,0x00}, {0x00,0x00,0x7C,0xC6,0xC6,0xC6,0x7C,0x00},
+    {0x00,0x00,0xDC,0x66,0x66,0x7C,0x60,0xF0}, {0x00,0x00,0x76,0xCC,0xCC,0x7C,0x0C,0x1E},
+    {0x00,0x00,0xDC,0x76,0x60,0x60,0xF0,0x00}, {0x00,0x00,0x7C,0xC0,0x7C,0x06,0xFC,0x00},
+    {0x30,0x30,0xFC,0x30,0x30,0x36,0x1C,0x00}, {0x00,0x00,0xCC,0xCC,0xCC,0xCC,0x76,0x00},
+    {0x00,0x00,0xC6,0xC6,0x6C,0x38,0x10,0x00}, {0x00,0x00,0xC6,0xD6,0xD6,0xFE,0x6C,0x00},
+    {0x00,0x00,0xC6,0x6C,0x38,0x6C,0xC6,0x00}, {0x00,0x00,0xC6,0xC6,0xC6,0x7E,0x06,0x7C},
+    {0x00,0x00,0xFE,0x0C,0x38,0x60,0xFE,0x00}, {0x0E,0x18,0x18,0x70,0x18,0x18,0x0E,0x00},
+    {0x18,0x18,0x18,0x00,0x18,0x18,0x18,0x00}, {0x70,0x18,0x18,0x0E,0x18,0x18,0x70,0x00},
+    {0x76,0xDC,0x00,0x00,0x00,0x00,0x00,0x00},
 };
 
 inline uint32_t BlendColor(uint32_t dst, uint32_t src, uint32_t alpha) {
@@ -205,8 +209,6 @@ inline uint8_t ClampByte(int32_t v) {
     return static_cast<uint8_t>(v);
 }
 
-// Calibrate raw Toy Pad LED RGB against the hardware's (255, 110, 24) white point
-// (matching Windows LegoToypad CalibrateLedColor so greens/blues look vivid).
 uint32_t CalibrateLedRgb(uint8_t r, uint8_t g, uint8_t b) {
     const uint8_t cr = ClampByte((static_cast<int32_t>(r) * 255) / 255);
     const uint8_t cg = ClampByte((static_cast<int32_t>(g) * 255) / 110);
@@ -228,11 +230,25 @@ void FillRect(uint32_t* fb, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t
     }
 }
 
+void FillRectAlpha(uint32_t* fb, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color, uint8_t alpha) {
+    int32_t x0 = x < 0 ? 0 : x;
+    int32_t y0 = y < 0 ? 0 : y;
+    int32_t x1 = (x + w) > kOverlayWidth ? kOverlayWidth : (x + w);
+    int32_t y1 = (y + h) > kOverlayHeight ? kOverlayHeight : (y + h);
+    if (x0 >= x1 || y0 >= y1) return;
+    for (int32_t py = y0; py < y1; ++py) {
+        uint32_t* row = fb + py * kOverlayWidth + x0;
+        for (int32_t px = x0; px < x1; ++px) {
+            *row = BlendColor(*row, color, alpha);
+            ++row;
+        }
+    }
+}
+
 inline float FastAbs(float v) {
     return v < 0.0f ? -v : v;
 }
 
-// Zero-libm fast float sqrt (accurate to < 1e-6, compiles without external sqrtf call).
 inline float FastSqrt(float x) {
     if (x <= 0.0f) return 0.0f;
     uint32_t bits = 0;
@@ -246,7 +262,6 @@ inline float FastSqrt(float x) {
     return y;
 }
 
-// Signed distance to a centered rounded rectangle (negative inside, positive outside).
 inline float RoundedRectSdf(float px, float py, float halfW, float halfH, float r) {
     const float qx = FastAbs(px) - (halfW - r);
     const float qy = FastAbs(py) - (halfH - r);
@@ -258,7 +273,6 @@ inline float RoundedRectSdf(float px, float py, float halfW, float halfH, float 
 }
 
 inline float EllipseSdf(float px, float py, float rx, float ry) {
-    // Approximate radial distance in pixels for nearly-circular ellipses (222x217).
     const float nx = px / rx;
     const float ny = py / ry;
     const float len = FastSqrt(nx * nx + ny * ny);
@@ -266,7 +280,6 @@ inline float EllipseSdf(float px, float py, float rx, float ry) {
     return (len - 1.0f) * avgR;
 }
 
-// Anti-aliased rounded rectangle fill (or ellipse if isCircle).
 void FillShapeAA(uint32_t* fb, int32_t x, int32_t y, int32_t w, int32_t h,
                  float radius, bool isCircle, uint32_t color, uint8_t alpha) {
     if (alpha == 0 || w <= 0 || h <= 0) return;
@@ -302,7 +315,44 @@ void FillShapeAA(uint32_t* fb, int32_t x, int32_t y, int32_t w, int32_t h,
     }
 }
 
-// Anti-aliased soft outer focus halo (only renders outside the shape edge, zero interior overdraw).
+void FillShapeVerticalGradAA(uint32_t* fb, int32_t x, int32_t y, int32_t w, int32_t h,
+                             float radius, uint32_t topCol, uint32_t botCol, uint8_t alpha) {
+    if (alpha == 0 || w <= 0 || h <= 0) return;
+    int32_t x0 = x - 1;
+    int32_t y0 = y - 1;
+    int32_t x1 = x + w + 1;
+    int32_t y1 = y + h + 1;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > kOverlayWidth) x1 = kOverlayWidth;
+    if (y1 > kOverlayHeight) y1 = kOverlayHeight;
+    if (x0 >= x1 || y0 >= y1) return;
+
+    const float cx = x + w * 0.5f;
+    const float cy = y + h * 0.5f;
+    const float hw = w * 0.5f;
+    const float hh = h * 0.5f;
+
+    for (int32_t py = y0; py < y1; ++py) {
+        uint32_t* row = fb + py * kOverlayWidth;
+        const float dy = (py + 0.5f) - cy;
+        int32_t t255 = ((py - y) * 255) / (h > 1 ? (h - 1) : 1);
+        if (t255 < 0) t255 = 0;
+        if (t255 > 255) t255 = 255;
+        const uint32_t col = BlendColor(topCol, botCol, static_cast<uint32_t>(t255));
+        for (int32_t px = x0; px < x1; ++px) {
+            const float dx = (px + 0.5f) - cx;
+            const float d = RoundedRectSdf(dx, dy, hw, hh, radius);
+            if (d <= -0.5f) {
+                row[px] = BlendColor(row[px], col, alpha);
+            } else if (d < 0.5f) {
+                const uint32_t cov = static_cast<uint32_t>((0.5f - d) * alpha);
+                if (cov > 0) row[px] = BlendColor(row[px], col, cov);
+            }
+        }
+    }
+}
+
 void DrawShapeHalo(uint32_t* fb, int32_t x, int32_t y, int32_t w, int32_t h,
                    float radius, bool isCircle, uint32_t color, float spreadPx, uint8_t maxAlpha) {
     if (maxAlpha == 0 || spreadPx <= 0.5f) return;
@@ -332,7 +382,6 @@ void DrawShapeHalo(uint32_t* fb, int32_t x, int32_t y, int32_t w, int32_t h,
                                      : RoundedRectSdf(dx, dy, hw, hh, radius);
             if (d > -2.0f && d < spreadPx) {
                 float t = (d <= 0.0f) ? 1.0f : (1.0f - d * invSpread);
-                // Smooth quadratic falloff mimics Gaussian bloom
                 t = t * t;
                 const uint32_t a = static_cast<uint32_t>(t * maxAlpha);
                 if (a > 0) {
@@ -343,7 +392,6 @@ void DrawShapeHalo(uint32_t* fb, int32_t x, int32_t y, int32_t w, int32_t h,
     }
 }
 
-// Anti-aliased crisp stroke along the perimeter of a rounded rect or circle.
 void DrawShapeStroke(uint32_t* fb, int32_t x, int32_t y, int32_t w, int32_t h,
                      float radius, bool isCircle, uint32_t color, float thickness, uint8_t alpha) {
     if (alpha == 0 || thickness <= 0.1f) return;
@@ -382,7 +430,42 @@ void DrawShapeStroke(uint32_t* fb, int32_t x, int32_t y, int32_t w, int32_t h,
     }
 }
 
-// Fallback 8x8 bitmap text helpers
+// Golden star badge for favorited portraits (matches Windows DrawFavoriteStar).
+void DrawFavoriteStar(uint32_t* fb, int32_t cx, int32_t cy) {
+    // Dark circular backing + bright gold 4-point/diamond star burst
+    FillShapeAA(fb, cx - 12, cy - 12, 24, 24, 0.0f, true, Rgb(14, 18, 28), 220);
+    DrawShapeStroke(fb, cx - 12, cy - 12, 24, 24, 0.0f, true, kGoldStarColor, 1.8f, 240);
+    // Crisp golden star icon inside
+    for (int32_t dy = -7; dy <= 7; ++dy) {
+        for (int32_t dx = -7; dx <= 7; ++dx) {
+            const int32_t ax = dx < 0 ? -dx : dx;
+            const int32_t ay = dy < 0 ? -dy : dy;
+            if ((ax + ay <= 5) || (ax <= 1 && ay <= 7) || (ay <= 1 && ax <= 7) || (ax == ay && ax <= 4)) {
+                const int32_t px = cx + dx;
+                const int32_t py = cy + dy;
+                if (px >= 0 && px < kOverlayWidth && py >= 0 && py < kOverlayHeight) {
+                    fb[py * kOverlayWidth + px] = kGoldStarColor;
+                }
+            }
+        }
+    }
+}
+
+// Circular "+" tile for multi-build vehicles (matches Windows RenderPlusTile).
+void DrawPlusTile(uint32_t* fb, int32_t x, int32_t y, int32_t diam, uint32_t ringCol, bool focused) {
+    FillShapeAA(fb, x, y, diam, diam, 0.0f, true, Rgb(30, 36, 48), 235);
+    // Subtle top gloss ellipse
+    FillShapeAA(fb, x + diam / 8, y + diam / 16, (diam * 3) / 4, diam / 3, 0.0f, true, Rgb(255, 255, 255), 24);
+    // Crisp centered "+" cross
+    const int32_t bar = (diam * 30) / 100;
+    const int32_t thick = 6;
+    const int32_t cx = x + diam / 2;
+    const int32_t cy = y + diam / 2;
+    FillShapeAA(fb, cx - thick / 2, cy - bar / 2, thick, bar, 2.0f, false, Rgb(240, 244, 252), 255);
+    FillShapeAA(fb, cx - bar / 2, cy - thick / 2, bar, thick, 2.0f, false, Rgb(240, 244, 252), 255);
+    DrawShapeStroke(fb, x, y, diam, diam, 0.0f, true, ringCol, focused ? 3.8f : 2.4f, focused ? 255 : 210);
+}
+
 void DrawGlyph8x8(uint32_t* fb, int32_t x, int32_t y, char ch, int32_t scale, uint32_t color) {
     if (ch < 0x20 || ch > 0x7E) ch = '?';
     const uint8_t* glyph = kFont8x8[ch - 0x20];
@@ -410,7 +493,6 @@ void DrawFallbackText(uint32_t* fb, int32_t x, int32_t y, const char* text,
     }
 }
 
-// Unified text helpers: use pre-baked smooth SF Pro from assets.pak if loaded, else 8x8 fallback.
 int32_t UiMeasureText(uint8_t fontIdx, const char* text) {
     if (!text) return 0;
     Ps4Assets& assets = GetPs4Assets();
@@ -473,7 +555,6 @@ void UiDrawTextWrappedCentered(uint32_t* fb, uint8_t fontIdx, int32_t rectX, int
     UiDrawTextCentered(fb, fontIdx, rectX, rectW, y, text, color);
 }
 
-// Draws a DualShock 4 icon + smooth label hint, returning the next X cursor position.
 int32_t DrawDs4Hint(uint32_t* fb, int32_t x, int32_t centerY, uint16_t iconAssetId,
                     const char* fallbackKey, const char* label, uint32_t fallbackColor) {
     Ps4Assets& assets = GetPs4Assets();
@@ -481,20 +562,19 @@ int32_t DrawDs4Hint(uint32_t* fb, int32_t x, int32_t centerY, uint16_t iconAsset
     int32_t cursorX = x;
     if (iconAssetId != kCatalogAssetNone && assets.GetImage(iconAssetId, &icon)) {
         BlitImage(fb, kOverlayWidth, kOverlayHeight, icon, cursorX, centerY - icon.height / 2);
-        cursorX += icon.width + 8;
+        cursorX += icon.width + 7;
     } else {
         const int32_t kw = UiMeasureText(kFontSmall, fallbackKey) + 14;
         FillShapeAA(fb, cursorX, centerY - 13, kw, 26, 6.0f, false, fallbackColor, 225);
         UiDrawTextCentered(fb, kFontSmall, cursorX, kw, centerY - 9, fallbackKey, Rgb(12, 16, 28));
-        cursorX += kw + 8;
+        cursorX += kw + 7;
     }
     const int32_t textH = assets.HasFont(kFontSmall) ? assets.FontLineHeight(kFontSmall) : 16;
     UiDrawText(fb, kFontSmall, cursorX, centerY - textH / 2 - 1, label, Rgb(232, 238, 248));
-    cursorX += UiMeasureText(kFontSmall, label) + 22;
+    cursorX += UiMeasureText(kFontSmall, label) + 20;
     return cursorX;
 }
 
-// Draws the right-edge vertical scroll bar using real Scroll_Bar.png (or smooth rounded fallback).
 void DrawScrollBar(uint32_t* fb, int32_t trackTop, int32_t trackBottom,
                    int32_t totalRows, int32_t visibleRows, int32_t topRow) {
     if (totalRows <= visibleRows || trackBottom <= trackTop) return;
@@ -515,7 +595,6 @@ void DrawScrollBar(uint32_t* fb, int32_t trackTop, int32_t trackBottom,
     }
 }
 
-// Draws a circular initial placeholder when a portrait image is unavailable (or assets.pak is absent).
 void DrawPortraitFallback(uint32_t* fb, int32_t x, int32_t y, int32_t diam,
                           char initial, uint32_t ringColor, bool focused) {
     FillShapeAA(fb, x, y, diam, diam, 0.0f, true, Rgb(32, 38, 54), 230);
@@ -524,15 +603,13 @@ void DrawPortraitFallback(uint32_t* fb, int32_t x, int32_t y, int32_t diam,
     UiDrawTextCentered(fb, kFontLarge, x, diam, y + diam / 2 - 14, s, Rgb(240, 245, 255));
 }
 
-// Smooth slow breathing factor (0.74..1.0) matching Windows kFocusPulsePeriodMs = 2400 ms.
 float FocusBreathFactor(uint64_t nowUs) {
-    float p = static_cast<float>(nowUs % 2400000ull) / 1200000.0f; // 0..2
-    if (p > 1.0f) p = 2.0f - p;                                    // triangle 0..1..0
-    const float smooth = p * p * (3.0f - 2.0f * p);                // cubic ease
+    float p = static_cast<float>(nowUs % 2400000ull) / 1200000.0f;
+    if (p > 1.0f) p = 2.0f - p;
+    const float smooth = p * p * (3.0f - 2.0f * p);
     return 0.74f + 0.26f * smooth;
 }
 
-// Action button geometry (exact match to Windows GetActionButtonRect, scaled for 1280x720).
 void GetActionButtonRect(uint8_t slotIdx, uint8_t actionIdx, int32_t* outX, int32_t* outY, int32_t* outSize) {
     const PadCellRect& cell = kPadCells[slotIdx];
     const bool upperSide = (slotIdx == 0 || slotIdx == 2);
@@ -567,6 +644,43 @@ int AsciiCaseCmp(const char* a, const char* b) {
            static_cast<int>(static_cast<unsigned char>(*b));
 }
 
+int32_t FindEntryByWorldAndName(const char* world, const char* name, bool isVehicle) {
+    for (size_t i = 0; i < kCatalogEntryCount; ++i) {
+        const Ps4CatalogEntry& e = kCatalogEntries[i];
+        if ((e.isVehicle != 0) != isVehicle) continue;
+        if (e.franchiseIndex >= kCatalogFranchiseCount) continue;
+        if (AsciiCaseCmp(kCatalogFranchises[e.franchiseIndex].name, world) == 0 &&
+            AsciiCaseCmp(e.name, name) == 0) {
+            return static_cast<int32_t>(i);
+        }
+    }
+    return -1;
+}
+
+int32_t FindVehicleGroupForEntry(uint16_t entryIdx) {
+    for (size_t i = 0; i < kCatalogVehicleGroupCount; ++i) {
+        const Ps4VehicleGroup& g = kCatalogVehicleGroups[i];
+        if (entryIdx >= g.firstEntry && entryIdx < g.firstEntry + g.buildCount) {
+            return static_cast<int32_t>(i);
+        }
+    }
+    return -1;
+}
+
+bool CheckToggleCombo(uint32_t buttons, uint8_t comboIdx) {
+    switch (static_cast<ToggleCombo>(comboIdx)) {
+    case ToggleCombo::L1R1Options:
+        return (buttons & (kPadL1 | kPadR1 | kPadOptions)) == (kPadL1 | kPadR1 | kPadOptions);
+    case ToggleCombo::TouchOptions:
+        return (buttons & (kPadTouchPad | kPadOptions)) == (kPadTouchPad | kPadOptions);
+    case ToggleCombo::L2R2Options:
+        return (buttons & (kPadL2 | kPadR2 | kPadOptions)) == (kPadL2 | kPadR2 | kPadOptions);
+    case ToggleCombo::L3R3:
+    default:
+        return (buttons & (kPadL3 | kPadR3)) == (kPadL3 | kPadR3);
+    }
+}
+
 OverlayUI g_overlayUi;
 
 } // namespace
@@ -583,7 +697,7 @@ void OverlayUI::Init() {
     scePthreadMutexInit(&m_opMutex, nullptr, "ltp_opm");
     scePthreadCondInit(&m_opCond, nullptr, "ltp_opc");
 
-    // Build alphabetically sorted list of all character entries for quick browsing.
+    // Build alphabetically sorted list of all character entries.
     m_allCharCount = 0;
     for (size_t i = 0; i < kCatalogEntryCount && m_allCharCount < 128; ++i) {
         if (!kCatalogEntries[i].isVehicle) {
@@ -600,6 +714,9 @@ void OverlayUI::Init() {
         }
         m_allCharIndices[j + 1] = key;
     }
+
+    RebuildFranchiseList();
+    RebuildAbilityFilter();
 
     m_statusText[0] = '\0';
     m_statusStartUs = 0;
@@ -634,11 +751,12 @@ void OverlayUI::Shutdown() {
     m_initialized = false;
 }
 
-void OverlayUI::SetStatus(const char* fmt, ...) {
+void OverlayUI::SetStatus(ToastTone tone, const char* fmt, ...) {
     va_list args;
     va_start(args, fmt);
     vsnprintf(m_statusText, sizeof(m_statusText), fmt, args);
     va_end(args);
+    m_statusTone = tone;
     m_statusStartUs = sceKernelGetProcessTime();
 }
 
@@ -647,6 +765,7 @@ void OverlayUI::SetOpen(bool open) {
     m_open = open;
     if (open) {
         m_movingActive = false;
+        m_abilitiesPeekHeld = false;
         if (m_screen == Screen::PadAction) {
             m_screen = Screen::ToyPad;
         }
@@ -700,7 +819,7 @@ void* OverlayUI::OpWorkerMain(void* arg) {
             memcpy(tag, kCatalogTagBlob + e.tagOffset, kTagSize);
 
             char savePath[kMaxPathLen]{};
-            if (e.isVehicle && e.saveFileName && e.saveFileName[0] != '\0') {
+            if (op.writable && e.isVehicle && e.saveFileName && e.saveFileName[0] != '\0') {
                 snprintf(savePath, sizeof(savePath), "%s/%s", LEGOTOYPAD_TAGS_DIR, e.saveFileName);
                 uint8_t saved[kTagSize];
                 if (TryLoadPersistedVehicle(savePath, saved)) {
@@ -725,6 +844,13 @@ void* OverlayUI::OpWorkerMain(void* arg) {
             LogPrintf("Overlay MOVE %u/%u -> %u/%u\n", op.srcPad, op.srcSlot, op.pad, op.slot);
             break;
         }
+        case OpType::ClearAll: {
+            for (uint8_t s = 0; s < kMaxSlots; ++s) {
+                GetToypad().RemoveFigure(kSlotPad[s], s, true);
+            }
+            LogPrintf("Overlay CLEAR ALL 7 PADS\n");
+            break;
+        }
         default:
             break;
         }
@@ -733,71 +859,331 @@ void* OverlayUI::OpWorkerMain(void* arg) {
 }
 
 // ---------------------------------------------------------------------------
-// Roster visual row helpers (Characters section, separator bar, Vehicles section)
+// Sort / Browse / Roster builders
 // ---------------------------------------------------------------------------
+void OverlayUI::RebuildFranchiseList() {
+    m_franchiseListCount = 0;
+    m_showFavoritesTile = false;
+
+    if (m_sortMode == SortMode::Default) {
+        m_showFavoritesTile = (GetPs4Settings().Data().favoriteCount > 0);
+        for (size_t i = 0; i < kCatalogFranchiseCount && m_franchiseListCount < 40; ++i) {
+            m_franchiseList[m_franchiseListCount++] = static_cast<uint16_t>(i);
+        }
+    } else if (m_sortMode == SortMode::Year1) {
+        for (size_t i = 0; i < kCatalogFranchiseCount && m_franchiseListCount < 40; ++i) {
+            if (kCatalogFranchises[i].yearMask & kYearMaskYear1) {
+                m_franchiseList[m_franchiseListCount++] = static_cast<uint16_t>(i);
+            }
+        }
+    } else if (m_sortMode == SortMode::Year2) {
+        for (size_t i = 0; i < kCatalogFranchiseCount && m_franchiseListCount < 40; ++i) {
+            if (kCatalogFranchises[i].yearMask & kYearMaskYear2) {
+                m_franchiseList[m_franchiseListCount++] = static_cast<uint16_t>(i);
+            }
+        }
+    }
+
+    const uint16_t totalTiles = static_cast<uint16_t>(m_franchiseListCount + (m_showFavoritesTile ? 1u : 0u));
+    if (totalTiles == 0) {
+        m_franchiseCursor = 0;
+        m_franchiseScrollRow = 0;
+    } else if (m_franchiseCursor >= totalTiles) {
+        m_franchiseCursor = static_cast<uint16_t>(totalTiles - 1);
+    }
+    const uint16_t row = static_cast<uint16_t>(m_franchiseCursor / kFranchiseCols);
+    if (row < m_franchiseScrollRow) m_franchiseScrollRow = row;
+    if (row >= m_franchiseScrollRow + kFranchiseVisibleRows) {
+        m_franchiseScrollRow = static_cast<uint16_t>(row - kFranchiseVisibleRows + 1);
+    }
+}
+
+void OverlayUI::RebuildAbilityFilter() {
+    m_abilityListCount = 0;
+    for (size_t i = 0; i < kCatalogAbilityCount && m_abilityListCount < 128; ++i) {
+        if (m_abilitySectionFilter == kAbilitySecAll ||
+            kCatalogAbilities[i].sectionId == m_abilitySectionFilter) {
+            m_abilityList[m_abilityListCount++] = static_cast<uint16_t>(i);
+        }
+    }
+    m_abilityCursor = 0;
+    m_abilityScrollRow = 0;
+}
+
+void OverlayUI::OpenFranchiseRoster(uint16_t franchiseIdx) {
+    if (franchiseIdx >= kCatalogFranchiseCount) return;
+    const Ps4Franchise& fr = kCatalogFranchises[franchiseIdx];
+    m_activeFranchise = franchiseIdx;
+    m_rosterSource = RosterSource::Franchise;
+    m_rosterCount = 0;
+
+    // 1. Characters
+    for (uint16_t i = 0; i < fr.charCount && m_rosterCount < kMaxRosterSlots; ++i) {
+        RosterSlot& s = m_rosterSlots[m_rosterCount++];
+        s.kind = RosterSlotKind::Character;
+        s.entryIndex = static_cast<uint16_t>(fr.firstEntry + i);
+        s.groupIndex = 0;
+    }
+
+    // 2. Vehicle groups: Build 1 + optional "+" multi-build tile (exact Windows model!)
+    for (uint16_t g = 0; g < fr.vehGroupCount && m_rosterCount < kMaxRosterSlots; ++g) {
+        const uint16_t gIdx = static_cast<uint16_t>(fr.firstVehGroup + g);
+        const Ps4VehicleGroup& vg = kCatalogVehicleGroups[gIdx];
+        if (vg.buildCount == 0) continue;
+
+        RosterSlot& v = m_rosterSlots[m_rosterCount++];
+        v.kind = RosterSlotKind::Vehicle;
+        v.entryIndex = vg.firstEntry;
+        v.groupIndex = gIdx;
+
+        if (vg.buildCount > 1 && m_rosterCount < kMaxRosterSlots) {
+            RosterSlot& plus = m_rosterSlots[m_rosterCount++];
+            plus.kind = RosterSlotKind::Plus;
+            plus.entryIndex = vg.firstEntry;
+            plus.groupIndex = gIdx;
+        }
+    }
+
+    m_rosterCursor = 0;
+    m_rosterScrollRow = 0;
+    m_screen = Screen::Roster;
+}
+
+void OverlayUI::OpenStarterRoster() {
+    m_rosterSource = RosterSource::Starter;
+    m_rosterCount = 0;
+
+    static constexpr struct { const char* world; const char* name; bool veh; } kStarter[] = {
+        {"DC Comics", "Batman", false},
+        {"The Lord of the Rings", "Gandalf", false},
+        {"The LEGO Movie", "Wyldstyle", false},
+        {"DC Comics", "Batmobile", true},
+    };
+    for (size_t i = 0; i < 4; ++i) {
+        const int32_t idx = FindEntryByWorldAndName(kStarter[i].world, kStarter[i].name, kStarter[i].veh);
+        if (idx >= 0 && m_rosterCount < kMaxRosterSlots) {
+            RosterSlot& s = m_rosterSlots[m_rosterCount++];
+            s.kind = kStarter[i].veh ? RosterSlotKind::Vehicle : RosterSlotKind::Character;
+            s.entryIndex = static_cast<uint16_t>(idx);
+            const int32_t vg = kStarter[i].veh ? FindVehicleGroupForEntry(s.entryIndex) : -1;
+            s.groupIndex = vg >= 0 ? static_cast<uint16_t>(vg) : 0;
+            if (kStarter[i].veh && vg >= 0 && kCatalogVehicleGroups[vg].buildCount > 1 &&
+                m_rosterCount < kMaxRosterSlots) {
+                RosterSlot& p = m_rosterSlots[m_rosterCount++];
+                p.kind = RosterSlotKind::Plus;
+                p.entryIndex = s.entryIndex;
+                p.groupIndex = static_cast<uint16_t>(vg);
+            }
+        }
+    }
+
+    m_rosterCursor = 0;
+    m_rosterScrollRow = 0;
+    m_screen = Screen::Roster;
+}
+
+void OverlayUI::OpenFavoritesRoster() {
+    m_rosterSource = RosterSource::Favorites;
+    m_rosterCount = 0;
+    const Ps4SettingsData& cfg = GetPs4Settings().Data();
+
+    // Characters first, then vehicles (matches Windows sectioning)
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool wantVeh = (pass == 1);
+        for (uint16_t i = 0; i < cfg.favoriteCount && m_rosterCount < kMaxRosterSlots; ++i) {
+            const int32_t idx = FindCatalogEntryIndexById(cfg.favoriteIds[i]);
+            if (idx < 0) continue;
+            const Ps4CatalogEntry& e = kCatalogEntries[idx];
+            if ((e.isVehicle != 0) != wantVeh) continue;
+            RosterSlot& s = m_rosterSlots[m_rosterCount++];
+            s.kind = wantVeh ? RosterSlotKind::Vehicle : RosterSlotKind::Character;
+            s.entryIndex = static_cast<uint16_t>(idx);
+            const int32_t vg = wantVeh ? FindVehicleGroupForEntry(s.entryIndex) : -1;
+            s.groupIndex = vg >= 0 ? static_cast<uint16_t>(vg) : 0;
+        }
+    }
+
+    m_rosterCursor = 0;
+    m_rosterScrollRow = 0;
+    m_screen = Screen::Roster;
+}
+
+void OverlayUI::OpenAbilityRoster(uint16_t abilityIdx) {
+    if (abilityIdx >= kCatalogAbilityCount) return;
+    m_activeAbility = abilityIdx;
+    m_rosterSource = RosterSource::Ability;
+    m_rosterCount = 0;
+
+    // Characters first, then vehicles that have abilityIdx
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool wantVeh = (pass == 1);
+        for (size_t i = 0; i < kCatalogEntryCount && m_rosterCount < kMaxRosterSlots; ++i) {
+            const Ps4CatalogEntry& e = kCatalogEntries[i];
+            if ((e.isVehicle != 0) != wantVeh) continue;
+            bool hasAb = false;
+            for (uint8_t a = 0; a < e.abilityCount; ++a) {
+                if (kCatalogEntryAbilities[e.abilityOffset + a] == abilityIdx) {
+                    hasAb = true;
+                    break;
+                }
+            }
+            if (!hasAb) continue;
+            RosterSlot& s = m_rosterSlots[m_rosterCount++];
+            s.kind = wantVeh ? RosterSlotKind::Vehicle : RosterSlotKind::Character;
+            s.entryIndex = static_cast<uint16_t>(i);
+            s.groupIndex = 0;
+        }
+    }
+
+    m_rosterCursor = 0;
+    m_rosterScrollRow = 0;
+    m_screen = Screen::Roster;
+}
+
+void OverlayUI::OpenAllCharsRoster() {
+    m_rosterSource = RosterSource::AllChars;
+    m_rosterCount = 0;
+    for (uint16_t i = 0; i < m_allCharCount && m_rosterCount < kMaxRosterSlots; ++i) {
+        RosterSlot& s = m_rosterSlots[m_rosterCount++];
+        s.kind = RosterSlotKind::Character;
+        s.entryIndex = m_allCharIndices[i];
+        s.groupIndex = 0;
+    }
+    m_rosterCursor = 0;
+    m_rosterScrollRow = 0;
+    m_screen = Screen::Roster;
+}
+
+void OverlayUI::OpenBrowseScreen() {
+    switch (m_sortMode) {
+    case SortMode::Starter:
+        OpenStarterRoster();
+        break;
+    case SortMode::Favorites:
+        OpenFavoritesRoster();
+        break;
+    case SortMode::AllChars:
+        OpenAllCharsRoster();
+        break;
+    case SortMode::Abilities:
+        RebuildAbilityFilter();
+        m_screen = Screen::Franchises;
+        break;
+    case SortMode::Default:
+    case SortMode::Year1:
+    case SortMode::Year2:
+    default:
+        RebuildFranchiseList();
+        m_screen = Screen::Franchises;
+        break;
+    }
+}
+
+void OverlayUI::CycleSortMode(int delta) {
+    const int count = static_cast<int>(SortMode::Count);
+    int next = (static_cast<int>(m_sortMode) + delta + count) % count;
+    m_sortMode = static_cast<SortMode>(next);
+    m_franchiseCursor = 0;
+    m_franchiseScrollRow = 0;
+    OpenBrowseScreen();
+}
+
+void OverlayUI::OpenPlusPicker(uint16_t groupIdx) {
+    if (groupIdx >= kCatalogVehicleGroupCount) return;
+    m_plusGroupIndex = groupIdx;
+    m_plusBuildCursor = 0;
+    m_rosterCursorBeforePlus = m_rosterCursor;
+    m_screen = Screen::PlusPicker;
+}
+
+void OverlayUI::PlaceEntryOnSelectedSlot(uint16_t entryIdx) {
+    if (entryIdx >= kCatalogEntryCount) return;
+    PendingOp op{};
+    op.type = OpType::Load;
+    op.entryIndex = entryIdx;
+    op.pad = kSlotPad[m_selectedSlot];
+    op.slot = m_selectedSlot;
+    op.writable = GetPs4Settings().Data().writableTags;
+    QueueOp(op);
+    SetStatus(ToastTone::Added, "Loaded %s -> %s", kCatalogEntries[entryIdx].name, kSlotLabel[m_selectedSlot]);
+    m_screen = Screen::ToyPad;
+    if (GetPs4Settings().Data().fastLoading) {
+        m_open = false;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Roster visual row helpers (Characters section -> separator -> Vehicles section)
+// ---------------------------------------------------------------------------
+uint16_t OverlayUI::GetRosterCharCount() const {
+    uint16_t count = 0;
+    while (count < m_rosterCount && m_rosterSlots[count].kind == RosterSlotKind::Character) {
+        ++count;
+    }
+    return count;
+}
+
 uint16_t OverlayUI::GetRosterCharRows() const {
-    if (m_activeFranchise >= kCatalogFranchiseCount) return 0;
-    const Ps4Franchise& fr = kCatalogFranchises[m_activeFranchise];
-    return static_cast<uint16_t>((fr.charCount + kRosterCols - 1) / kRosterCols);
+    const uint16_t c = GetRosterCharCount();
+    return static_cast<uint16_t>((c + kRosterCols - 1) / kRosterCols);
 }
 
 uint16_t OverlayUI::GetRosterTotalRows() const {
-    if (m_activeFranchise >= kCatalogFranchiseCount) return 0;
-    const Ps4Franchise& fr = kCatalogFranchises[m_activeFranchise];
-    const uint16_t charRows = static_cast<uint16_t>((fr.charCount + kRosterCols - 1) / kRosterCols);
-    const uint16_t vehRows = static_cast<uint16_t>((fr.vehicleCount + kRosterCols - 1) / kRosterCols);
-    return static_cast<uint16_t>(charRows + vehRows);
+    const uint16_t c = GetRosterCharCount();
+    const uint16_t v = static_cast<uint16_t>(m_rosterCount - c);
+    return static_cast<uint16_t>(((c + kRosterCols - 1) / kRosterCols) +
+                                 ((v + kRosterCols - 1) / kRosterCols));
 }
 
 uint16_t OverlayUI::GetRosterRowItemCount(uint16_t row) const {
-    if (m_activeFranchise >= kCatalogFranchiseCount) return 0;
-    const Ps4Franchise& fr = kCatalogFranchises[m_activeFranchise];
+    const uint16_t charCnt = GetRosterCharCount();
     const uint16_t charRows = GetRosterCharRows();
     if (row < charRows) {
-        const uint16_t rem = static_cast<uint16_t>(fr.charCount - row * kRosterCols);
+        const uint16_t rem = static_cast<uint16_t>(charCnt - row * kRosterCols);
         return rem < kRosterCols ? rem : static_cast<uint16_t>(kRosterCols);
     }
     const uint16_t vRow = static_cast<uint16_t>(row - charRows);
+    const uint16_t vehCnt = static_cast<uint16_t>(m_rosterCount - charCnt);
     const uint16_t start = static_cast<uint16_t>(vRow * kRosterCols);
-    if (start >= fr.vehicleCount) return 0;
-    const uint16_t rem = static_cast<uint16_t>(fr.vehicleCount - start);
+    if (start >= vehCnt) return 0;
+    const uint16_t rem = static_cast<uint16_t>(vehCnt - start);
     return rem < kRosterCols ? rem : static_cast<uint16_t>(kRosterCols);
 }
 
-uint16_t OverlayUI::GetRosterEntryLocalIndex(uint16_t row, uint16_t col) const {
-    if (m_activeFranchise >= kCatalogFranchiseCount) return 0;
-    const Ps4Franchise& fr = kCatalogFranchises[m_activeFranchise];
+uint16_t OverlayUI::GetRosterSlotIndex(uint16_t row, uint16_t col) const {
+    const uint16_t charCnt = GetRosterCharCount();
     const uint16_t charRows = GetRosterCharRows();
     if (row < charRows) {
         return static_cast<uint16_t>(row * kRosterCols + col);
     }
-    return static_cast<uint16_t>(fr.charCount + (row - charRows) * kRosterCols + col);
+    return static_cast<uint16_t>(charCnt + (row - charRows) * kRosterCols + col);
 }
 
-void OverlayUI::GetRosterVisualPos(uint16_t localIdx, uint16_t* outRow, uint16_t* outCol) const {
-    if (m_activeFranchise >= kCatalogFranchiseCount) {
-        *outRow = 0;
-        *outCol = 0;
-        return;
-    }
-    const Ps4Franchise& fr = kCatalogFranchises[m_activeFranchise];
+void OverlayUI::GetRosterVisualPos(uint16_t slotIdx, uint16_t* outRow, uint16_t* outCol) const {
+    const uint16_t charCnt = GetRosterCharCount();
     const uint16_t charRows = GetRosterCharRows();
-    if (localIdx < fr.charCount) {
-        *outRow = static_cast<uint16_t>(localIdx / kRosterCols);
-        *outCol = static_cast<uint16_t>(localIdx % kRosterCols);
+    if (slotIdx < charCnt) {
+        *outRow = static_cast<uint16_t>(slotIdx / kRosterCols);
+        *outCol = static_cast<uint16_t>(slotIdx % kRosterCols);
     } else {
-        const uint16_t vIdx = static_cast<uint16_t>(localIdx - fr.charCount);
+        const uint16_t vIdx = static_cast<uint16_t>(slotIdx - charCnt);
         *outRow = static_cast<uint16_t>(charRows + vIdx / kRosterCols);
         *outCol = static_cast<uint16_t>(vIdx % kRosterCols);
     }
 }
 
 void OverlayUI::ClampRosterScroll() {
+    if (m_rosterCount == 0) {
+        m_rosterCursor = 0;
+        m_rosterScrollRow = 0;
+        return;
+    }
+    if (m_rosterCursor >= m_rosterCount) {
+        m_rosterCursor = static_cast<uint16_t>(m_rosterCount - 1);
+    }
     uint16_t row = 0, col = 0;
     GetRosterVisualPos(m_rosterCursor, &row, &col);
-    if (row < m_rosterScrollRow) {
-        m_rosterScrollRow = row;
-    }
+    if (row < m_rosterScrollRow) m_rosterScrollRow = row;
     if (row >= m_rosterScrollRow + kRosterVisibleRows) {
         m_rosterScrollRow = static_cast<uint16_t>(row - kRosterVisibleRows + 1);
     }
@@ -805,11 +1191,135 @@ void OverlayUI::ClampRosterScroll() {
     const uint16_t maxTop = totalRows > kRosterVisibleRows
                                 ? static_cast<uint16_t>(totalRows - kRosterVisibleRows)
                                 : 0;
-    if (m_rosterScrollRow > maxTop) {
-        m_rosterScrollRow = maxTop;
+    if (m_rosterScrollRow > maxTop) m_rosterScrollRow = maxTop;
+}
+
+// ---------------------------------------------------------------------------
+// Settings navigation & actions
+// ---------------------------------------------------------------------------
+void OverlayUI::ClampSettingsScroll() {
+    const int focused = static_cast<int>(m_settingsCursor);
+    if (focused - 1 < static_cast<int>(m_settingsScrollRow)) {
+        m_settingsScrollRow = static_cast<uint8_t>(focused > 0 ? focused - 1 : 0);
+    }
+    while (focused >= static_cast<int>(m_settingsScrollRow) + kSettingsVisibleRows) {
+        ++m_settingsScrollRow;
+    }
+    const int maxTop = kSettingsRowCount > kSettingsVisibleRows
+                           ? (kSettingsRowCount - kSettingsVisibleRows)
+                           : 0;
+    if (static_cast<int>(m_settingsScrollRow) > maxTop) {
+        m_settingsScrollRow = static_cast<uint8_t>(maxTop);
     }
 }
 
+void OverlayUI::MoveSettingsCursor(int delta) {
+    int idx = static_cast<int>(m_settingsCursor);
+    const int step = delta < 0 ? -1 : 1;
+    for (int guard = 0; guard < kSettingsRowCount; ++guard) {
+        idx = (idx + step + kSettingsRowCount) % kSettingsRowCount;
+        if (!IsSettingsHeading(static_cast<uint8_t>(idx))) break;
+    }
+    m_settingsCursor = static_cast<uint8_t>(idx);
+    ClampSettingsScroll();
+}
+
+void OverlayUI::AdjustSettingsRow(int delta, bool allowAction) {
+    Ps4Settings& store = GetPs4Settings();
+    Ps4SettingsData& cfg = store.Data();
+    const int step = delta < 0 ? -1 : 1;
+
+    switch (static_cast<SettingRowId>(m_settingsCursor)) {
+    case SettingRowId::Wallpaper: {
+        const int total = static_cast<int>(kAssetWallpaperCount) + 1; // +1 for Gradient Only
+        cfg.wallpaperIndex = static_cast<uint8_t>((static_cast<int>(cfg.wallpaperIndex) + step + total) % total);
+        store.Save();
+        break;
+    }
+    case SettingRowId::PadSkin: {
+        const int total = static_cast<int>(kAssetPadSkinCount);
+        cfg.padSkinIndex = static_cast<uint8_t>((static_cast<int>(cfg.padSkinIndex) + step + total) % total);
+        store.Save();
+        break;
+    }
+    case SettingRowId::LedMirror:
+        cfg.ledMirror = !cfg.ledMirror;
+        store.Save();
+        break;
+    case SettingRowId::LedDemo:
+        if (allowAction) {
+            cfg.ledMirror = true;
+            m_ledDemoEndUs = sceKernelGetProcessTime() + 6000000ull; // 6s rainbow demo
+            m_screen = Screen::ToyPad;
+            SetStatus(ToastTone::Neutral, "LED Demo running (6s)");
+        }
+        break;
+    case SettingRowId::FastLoading:
+        cfg.fastLoading = !cfg.fastLoading;
+        store.Save();
+        break;
+    case SettingRowId::WritableTags:
+        cfg.writableTags = !cfg.writableTags;
+        store.Save();
+        break;
+    case SettingRowId::ClearAllPads:
+        if (allowAction) {
+            PendingOp op{};
+            op.type = OpType::ClearAll;
+            QueueOp(op);
+            m_movingActive = false;
+            SetStatus(ToastTone::Removed, "Cleared all 7 Toy Pad slots");
+        }
+        break;
+    case SettingRowId::ToggleCombo: {
+        const int total = static_cast<int>(ToggleCombo::Count);
+        cfg.toggleCombo = static_cast<uint8_t>((static_cast<int>(cfg.toggleCombo) + step + total) % total);
+        store.Save();
+        break;
+    }
+    case SettingRowId::SwapConfirmBack:
+        cfg.swapConfirmBack = !cfg.swapConfirmBack;
+        store.Save();
+        break;
+    case SettingRowId::ResetDefaults:
+        if (allowAction) {
+            store.ResetToDefaults();
+            SetStatus(ToastTone::Neutral, "Settings reset to defaults");
+        }
+        break;
+    default:
+        break;
+    }
+}
+
+int32_t OverlayUI::ResolveAbilitiesPeekEntryIndex() const {
+    if (m_screen == Screen::ToyPad && !m_movingActive && m_selectedSlot < kMaxSlots) {
+        SlotSnapshot slots[kMaxSlots];
+        GetToypad().GetSlotSnapshot(slots);
+        if (slots[m_selectedSlot].occupied) {
+            return FindCatalogEntryIndexById(slots[m_selectedSlot].figureId);
+        }
+        return -1;
+    }
+    if (m_screen == Screen::Roster && m_rosterCursor < m_rosterCount) {
+        const RosterSlot& s = m_rosterSlots[m_rosterCursor];
+        if (s.kind != RosterSlotKind::Plus) {
+            return static_cast<int32_t>(s.entryIndex);
+        }
+        return -1;
+    }
+    if (m_screen == Screen::PlusPicker && m_plusGroupIndex < kCatalogVehicleGroupCount) {
+        const Ps4VehicleGroup& vg = kCatalogVehicleGroups[m_plusGroupIndex];
+        if (m_plusBuildCursor < vg.buildCount) {
+            return static_cast<int32_t>(vg.firstEntry + m_plusBuildCursor);
+        }
+    }
+    return -1;
+}
+
+// ---------------------------------------------------------------------------
+// Input handling
+// ---------------------------------------------------------------------------
 void OverlayUI::HandleDirection(int dx, int dy) {
     switch (m_screen) {
     case Screen::ToyPad: {
@@ -830,25 +1340,35 @@ void OverlayUI::HandleDirection(int dx, int dy) {
         break;
     }
     case Screen::Franchises: {
-        const int total = static_cast<int>(kCatalogFranchiseCount);
-        if (total <= 0) break;
-        int cur = static_cast<int>(m_franchiseCursor);
-        cur += dx + dy * kFranchiseCols;
-        if (cur < 0) cur = 0;
-        if (cur >= total) cur = total - 1;
-        m_franchiseCursor = static_cast<uint16_t>(cur);
-        const int row = cur / kFranchiseCols;
-        if (row < m_franchiseScrollRow) m_franchiseScrollRow = static_cast<uint16_t>(row);
-        if (row >= m_franchiseScrollRow + kFranchiseVisibleRows) {
-            m_franchiseScrollRow = static_cast<uint16_t>(row - kFranchiseVisibleRows + 1);
+        if (m_sortMode == SortMode::Abilities) {
+            const int total = static_cast<int>(m_abilityListCount);
+            if (total <= 0) break;
+            int cur = static_cast<int>(m_abilityCursor) + dx + dy * kAbilityCols;
+            if (cur < 0) cur = 0;
+            if (cur >= total) cur = total - 1;
+            m_abilityCursor = static_cast<uint16_t>(cur);
+            const int row = cur / kAbilityCols;
+            if (row < m_abilityScrollRow) m_abilityScrollRow = static_cast<uint16_t>(row);
+            if (row >= m_abilityScrollRow + kAbilityVisibleRows) {
+                m_abilityScrollRow = static_cast<uint16_t>(row - kAbilityVisibleRows + 1);
+            }
+        } else {
+            const int total = static_cast<int>(m_franchiseListCount) + (m_showFavoritesTile ? 1 : 0);
+            if (total <= 0) break;
+            int cur = static_cast<int>(m_franchiseCursor) + dx + dy * kFranchiseCols;
+            if (cur < 0) cur = 0;
+            if (cur >= total) cur = total - 1;
+            m_franchiseCursor = static_cast<uint16_t>(cur);
+            const int row = cur / kFranchiseCols;
+            if (row < m_franchiseScrollRow) m_franchiseScrollRow = static_cast<uint16_t>(row);
+            if (row >= m_franchiseScrollRow + kFranchiseVisibleRows) {
+                m_franchiseScrollRow = static_cast<uint16_t>(row - kFranchiseVisibleRows + 1);
+            }
         }
         break;
     }
     case Screen::Roster: {
-        if (m_activeFranchise >= kCatalogFranchiseCount) break;
-        const Ps4Franchise& fr = kCatalogFranchises[m_activeFranchise];
-        if (fr.entryCount == 0) break;
-
+        if (m_rosterCount == 0) break;
         uint16_t row = 0, col = 0;
         GetRosterVisualPos(m_rosterCursor, &row, &col);
         const uint16_t totalRows = GetRosterTotalRows();
@@ -859,28 +1379,29 @@ void OverlayUI::HandleDirection(int dx, int dy) {
             if (newRow >= static_cast<int>(totalRows)) newRow = static_cast<int>(totalRows) - 1;
             const uint16_t rowCnt = GetRosterRowItemCount(static_cast<uint16_t>(newRow));
             const uint16_t newCol = (col < rowCnt) ? col : static_cast<uint16_t>(rowCnt - 1);
-            m_rosterCursor = GetRosterEntryLocalIndex(static_cast<uint16_t>(newRow), newCol);
+            m_rosterCursor = GetRosterSlotIndex(static_cast<uint16_t>(newRow), newCol);
         } else if (dx != 0) {
             int next = static_cast<int>(m_rosterCursor) + dx;
             if (next < 0) next = 0;
-            if (next >= static_cast<int>(fr.entryCount)) next = static_cast<int>(fr.entryCount) - 1;
+            if (next >= static_cast<int>(m_rosterCount)) next = static_cast<int>(m_rosterCount) - 1;
             m_rosterCursor = static_cast<uint16_t>(next);
         }
         ClampRosterScroll();
         break;
     }
-    case Screen::AllCharacters: {
-        const int total = static_cast<int>(m_allCharCount);
-        if (total <= 0) break;
-        int cur = static_cast<int>(m_allCharCursor);
-        cur += dx + dy * kAllCharCols;
-        if (cur < 0) cur = 0;
-        if (cur >= total) cur = total - 1;
-        m_allCharCursor = static_cast<uint16_t>(cur);
-        const int row = cur / kAllCharCols;
-        if (row < m_allCharScrollRow) m_allCharScrollRow = static_cast<uint16_t>(row);
-        if (row >= m_allCharScrollRow + kAllCharVisibleRows) {
-            m_allCharScrollRow = static_cast<uint16_t>(row - kAllCharVisibleRows + 1);
+    case Screen::PlusPicker: {
+        if (m_plusGroupIndex >= kCatalogVehicleGroupCount) break;
+        const uint8_t cnt = kCatalogVehicleGroups[m_plusGroupIndex].buildCount;
+        if (cnt > 0 && dx != 0) {
+            m_plusBuildCursor = static_cast<uint8_t>((m_plusBuildCursor + cnt + (dx > 0 ? 1 : -1)) % cnt);
+        }
+        break;
+    }
+    case Screen::Settings: {
+        if (dy != 0) {
+            MoveSettingsCursor(dy);
+        } else if (dx != 0) {
+            AdjustSettingsRow(dx, false);
         }
         break;
     }
@@ -888,25 +1409,23 @@ void OverlayUI::HandleDirection(int dx, int dy) {
 }
 
 void OverlayUI::HandleButtonPress(uint32_t pressed) {
-    if (pressed & kPadOptions) {
-        m_autoCloseOnLoad = !m_autoCloseOnLoad;
-        SetStatus("Auto-close after Load: %s", m_autoCloseOnLoad ? "ON" : "OFF");
-        return;
-    }
+    const Ps4SettingsData& cfg = GetPs4Settings().Data();
+    const uint32_t confirmBtn = cfg.swapConfirmBack ? kPadCircle : kPadCross;
+    const uint32_t backBtn = cfg.swapConfirmBack ? kPadCross : kPadCircle;
 
     switch (m_screen) {
     case Screen::ToyPad: {
-        if (pressed & kPadCircle) {
+        if (pressed & backBtn) {
             if (m_movingActive) {
                 GetToypad().CancelRemoveFigure(m_moveSrcSlot);
                 m_movingActive = false;
-                SetStatus("Move cancelled");
+                SetStatus(ToastTone::Neutral, "Move cancelled");
             } else {
                 m_open = false;
             }
             return;
         }
-        if (pressed & kPadCross) {
+        if (pressed & confirmBtn) {
             if (m_movingActive) {
                 PendingOp op{};
                 op.type = OpType::Move;
@@ -916,12 +1435,11 @@ void OverlayUI::HandleButtonPress(uint32_t pressed) {
                 op.srcSlot = m_moveSrcSlot;
                 QueueOp(op);
                 m_movingActive = false;
-                SetStatus("Moved figure to %s", kSlotLabel[m_selectedSlot]);
-                if (m_autoCloseOnLoad) {
+                SetStatus(ToastTone::Move, "Moved figure to %s", kSlotLabel[m_selectedSlot]);
+                if (cfg.fastLoading) {
                     m_open = false;
                 }
             } else {
-                // Open the Windows-style floating 3-button action bar (Load / Move / Clear).
                 m_padActionCursor = 0;
                 m_screen = Screen::PadAction;
             }
@@ -936,18 +1454,18 @@ void OverlayUI::HandleButtonPress(uint32_t pressed) {
                     m_moveSrcSlot = m_selectedSlot;
                     m_moveSrcPad = kSlotPad[m_selectedSlot];
                     GetToypad().TempRemoveFigure(m_moveSrcSlot);
-                    SetStatus("Moving from %s - pick destination & press X", kSlotLabel[m_moveSrcSlot]);
+                    SetStatus(ToastTone::Move, "Moving from %s - pick destination & confirm", kSlotLabel[m_moveSrcSlot]);
                 } else {
-                    SetStatus("%s is empty", kSlotLabel[m_selectedSlot]);
+                    SetStatus(ToastTone::Neutral, "%s is empty", kSlotLabel[m_selectedSlot]);
                 }
             } else {
                 GetToypad().CancelRemoveFigure(m_moveSrcSlot);
                 m_movingActive = false;
-                SetStatus("Move cancelled");
+                SetStatus(ToastTone::Neutral, "Move cancelled");
             }
             return;
         }
-        if (pressed & kPadTriangle) {
+        if (pressed & kPadL1) {
             if (m_movingActive) {
                 GetToypad().CancelRemoveFigure(m_moveSrcSlot);
                 m_movingActive = false;
@@ -957,7 +1475,7 @@ void OverlayUI::HandleButtonPress(uint32_t pressed) {
             op.pad = kSlotPad[m_selectedSlot];
             op.slot = m_selectedSlot;
             QueueOp(op);
-            SetStatus("Cleared %s", kSlotLabel[m_selectedSlot]);
+            SetStatus(ToastTone::Removed, "Cleared %s", kSlotLabel[m_selectedSlot]);
             return;
         }
         if (pressed & kPadR1) {
@@ -965,36 +1483,30 @@ void OverlayUI::HandleButtonPress(uint32_t pressed) {
                 GetToypad().CancelRemoveFigure(m_moveSrcSlot);
                 m_movingActive = false;
             }
-            m_screen = Screen::AllCharacters;
+            OpenBrowseScreen();
             return;
         }
-        if (pressed & kPadL1) {
-            // Quick clear (matches Windows buttonQuickClear = LB/L1)
+        if (pressed & kPadTriangle) {
             if (m_movingActive) {
                 GetToypad().CancelRemoveFigure(m_moveSrcSlot);
                 m_movingActive = false;
             }
-            PendingOp op{};
-            op.type = OpType::Remove;
-            op.pad = kSlotPad[m_selectedSlot];
-            op.slot = m_selectedSlot;
-            QueueOp(op);
-            SetStatus("Cleared %s", kSlotLabel[m_selectedSlot]);
+            m_settingsCursor = 1;
+            m_settingsScrollRow = 0;
+            m_screen = Screen::Settings;
             return;
         }
         break;
     }
     case Screen::PadAction: {
-        if (pressed & kPadCircle) {
+        if (pressed & backBtn) {
             m_screen = Screen::ToyPad;
             return;
         }
-        if (pressed & kPadCross) {
+        if (pressed & confirmBtn) {
             if (m_padActionCursor == 0) {
-                // Load
-                m_screen = Screen::Franchises;
+                OpenBrowseScreen();
             } else if (m_padActionCursor == 1) {
-                // Move
                 SlotSnapshot slots[kMaxSlots];
                 GetToypad().GetSlotSnapshot(slots);
                 m_screen = Screen::ToyPad;
@@ -1003,18 +1515,17 @@ void OverlayUI::HandleButtonPress(uint32_t pressed) {
                     m_moveSrcSlot = m_selectedSlot;
                     m_moveSrcPad = kSlotPad[m_selectedSlot];
                     GetToypad().TempRemoveFigure(m_moveSrcSlot);
-                    SetStatus("Moving from %s - pick destination & press X", kSlotLabel[m_moveSrcSlot]);
+                    SetStatus(ToastTone::Move, "Moving from %s - pick destination & confirm", kSlotLabel[m_moveSrcSlot]);
                 } else {
-                    SetStatus("%s is empty", kSlotLabel[m_selectedSlot]);
+                    SetStatus(ToastTone::Neutral, "%s is empty", kSlotLabel[m_selectedSlot]);
                 }
             } else {
-                // Clear
                 PendingOp op{};
                 op.type = OpType::Remove;
                 op.pad = kSlotPad[m_selectedSlot];
                 op.slot = m_selectedSlot;
                 QueueOp(op);
-                SetStatus("Cleared %s", kSlotLabel[m_selectedSlot]);
+                SetStatus(ToastTone::Removed, "Cleared %s", kSlotLabel[m_selectedSlot]);
                 m_screen = Screen::ToyPad;
             }
             return;
@@ -1022,76 +1533,143 @@ void OverlayUI::HandleButtonPress(uint32_t pressed) {
         break;
     }
     case Screen::Franchises: {
-        if (pressed & kPadCircle) {
+        if (pressed & backBtn) {
             m_screen = Screen::ToyPad;
             return;
         }
-        if (pressed & kPadR1) {
-            m_screen = Screen::AllCharacters;
+        if (pressed & kPadL1) {
+            CycleSortMode(-1);
             return;
         }
-        if (pressed & kPadCross) {
-            if (m_franchiseCursor < kCatalogFranchiseCount) {
-                m_activeFranchise = m_franchiseCursor;
-                m_rosterCursor = 0;
-                m_rosterScrollRow = 0;
-                m_screen = Screen::Roster;
-            }
+        if (pressed & kPadR1) {
+            CycleSortMode(1);
             return;
+        }
+        if (m_sortMode == SortMode::Abilities) {
+            if (pressed & kPadTriangle) {
+                m_abilitySectionFilter = static_cast<uint8_t>((m_abilitySectionFilter + 1) % 6);
+                RebuildAbilityFilter();
+                SetStatus(ToastTone::Neutral, "Filter: %s (%u abilities)",
+                          AbilitySectionLabel(m_abilitySectionFilter),
+                          static_cast<unsigned>(m_abilityListCount));
+                return;
+            }
+            if (pressed & confirmBtn) {
+                if (m_abilityCursor < m_abilityListCount) {
+                    OpenAbilityRoster(m_abilityList[m_abilityCursor]);
+                }
+                return;
+            }
+        } else {
+            if (pressed & confirmBtn) {
+                if (m_showFavoritesTile && m_franchiseCursor == 0) {
+                    OpenFavoritesRoster();
+                } else {
+                    const uint16_t idx = m_showFavoritesTile
+                                             ? static_cast<uint16_t>(m_franchiseCursor - 1)
+                                             : m_franchiseCursor;
+                    if (idx < m_franchiseListCount) {
+                        OpenFranchiseRoster(m_franchiseList[idx]);
+                    }
+                }
+                return;
+            }
         }
         break;
     }
     case Screen::Roster: {
-        if (pressed & kPadCircle) {
-            m_screen = Screen::Franchises;
+        // Allow cycling sort modes directly when in top-level sort rosters (Starter / Favorites / AllChars)
+        if (m_rosterSource == RosterSource::Starter ||
+            m_rosterSource == RosterSource::Favorites ||
+            m_rosterSource == RosterSource::AllChars) {
+            if (pressed & kPadL1) {
+                CycleSortMode(-1);
+                return;
+            }
+            if (pressed & kPadR1) {
+                CycleSortMode(1);
+                return;
+            }
+        }
+        if (pressed & backBtn) {
+            if (m_rosterSource == RosterSource::Franchise || m_rosterSource == RosterSource::Ability) {
+                RebuildFranchiseList();
+                m_screen = Screen::Franchises;
+            } else {
+                m_screen = Screen::ToyPad;
+            }
             return;
         }
-        if (pressed & kPadCross) {
-            if (m_activeFranchise < kCatalogFranchiseCount) {
-                const Ps4Franchise& fr = kCatalogFranchises[m_activeFranchise];
-                if (m_rosterCursor < fr.entryCount) {
-                    const uint16_t entryIdx = static_cast<uint16_t>(fr.firstEntry + m_rosterCursor);
-                    PendingOp op{};
-                    op.type = OpType::Load;
-                    op.entryIndex = entryIdx;
-                    op.pad = kSlotPad[m_selectedSlot];
-                    op.slot = m_selectedSlot;
-                    QueueOp(op);
-                    SetStatus("Loaded %s -> %s", kCatalogEntries[entryIdx].name, kSlotLabel[m_selectedSlot]);
-                    m_screen = Screen::ToyPad;
-                    if (m_autoCloseOnLoad) {
-                        m_open = false;
+        if (pressed & kPadTriangle) {
+            if (m_rosterCursor < m_rosterCount) {
+                const RosterSlot& s = m_rosterSlots[m_rosterCursor];
+                if (s.kind != RosterSlotKind::Plus && s.entryIndex < kCatalogEntryCount) {
+                    const Ps4CatalogEntry& e = kCatalogEntries[s.entryIndex];
+                    const bool added = GetPs4Settings().ToggleFavorite(e.figureId);
+                    SetStatus(added ? ToastTone::Added : ToastTone::Removed,
+                              added ? "Added to favorites: %s" : "Removed from favorites: %s", e.name);
+                    if (m_rosterSource == RosterSource::Favorites) {
+                        const uint16_t prev = m_rosterCursor;
+                        OpenFavoritesRoster();
+                        if (m_rosterCount > 0) {
+                            m_rosterCursor = prev < m_rosterCount ? prev : static_cast<uint16_t>(m_rosterCount - 1);
+                            ClampRosterScroll();
+                        }
                     }
                 }
             }
             return;
         }
+        if (pressed & confirmBtn) {
+            if (m_rosterCursor < m_rosterCount) {
+                const RosterSlot& s = m_rosterSlots[m_rosterCursor];
+                if (s.kind == RosterSlotKind::Plus) {
+                    OpenPlusPicker(s.groupIndex);
+                } else {
+                    PlaceEntryOnSelectedSlot(s.entryIndex);
+                }
+            }
+            return;
+        }
         break;
     }
-    case Screen::AllCharacters: {
-        if (pressed & kPadCircle) {
+    case Screen::PlusPicker: {
+        if (pressed & backBtn) {
+            m_rosterCursor = m_rosterCursorBeforePlus;
+            ClampRosterScroll();
+            m_screen = Screen::Roster;
+            return;
+        }
+        if (pressed & kPadTriangle) {
+            if (m_plusGroupIndex < kCatalogVehicleGroupCount) {
+                const Ps4VehicleGroup& vg = kCatalogVehicleGroups[m_plusGroupIndex];
+                if (m_plusBuildCursor < vg.buildCount) {
+                    const Ps4CatalogEntry& e = kCatalogEntries[vg.firstEntry + m_plusBuildCursor];
+                    const bool added = GetPs4Settings().ToggleFavorite(e.figureId);
+                    SetStatus(added ? ToastTone::Added : ToastTone::Removed,
+                              added ? "Added to favorites: %s" : "Removed from favorites: %s", e.name);
+                }
+            }
+            return;
+        }
+        if (pressed & confirmBtn) {
+            if (m_plusGroupIndex < kCatalogVehicleGroupCount) {
+                const Ps4VehicleGroup& vg = kCatalogVehicleGroups[m_plusGroupIndex];
+                if (m_plusBuildCursor < vg.buildCount) {
+                    PlaceEntryOnSelectedSlot(static_cast<uint16_t>(vg.firstEntry + m_plusBuildCursor));
+                }
+            }
+            return;
+        }
+        break;
+    }
+    case Screen::Settings: {
+        if (pressed & backBtn) {
             m_screen = Screen::ToyPad;
             return;
         }
-        if (pressed & kPadL1) {
-            m_screen = Screen::Franchises;
-            return;
-        }
-        if (pressed & kPadCross) {
-            if (m_allCharCursor < m_allCharCount) {
-                const uint16_t entryIdx = m_allCharIndices[m_allCharCursor];
-                PendingOp op{};
-                op.type = OpType::Load;
-                op.entryIndex = entryIdx;
-                op.pad = kSlotPad[m_selectedSlot];
-                op.slot = m_selectedSlot;
-                QueueOp(op);
-                SetStatus("Loaded %s -> %s", kCatalogEntries[entryIdx].name, kSlotLabel[m_selectedSlot]);
-                m_screen = Screen::ToyPad;
-                if (m_autoCloseOnLoad) {
-                    m_open = false;
-                }
-            }
+        if (pressed & confirmBtn) {
+            AdjustSettingsRow(1, true);
             return;
         }
         break;
@@ -1104,14 +1682,18 @@ bool OverlayUI::ProcessPadInput(uint32_t buttons, uint8_t lx, uint8_t ly) {
         return false;
     }
 
+    // Load saved settings (including custom ToggleCombo) once during normal game execution.
+    GetPs4Settings().LoadOnce();
+
     scePthreadMutexLock(&m_mutex);
 
-    // Toggle shortcut: L3 + R3 (both stick clicks pressed together).
-    const bool toggleChord = ((buttons & (kPadL3 | kPadR3)) == (kPadL3 | kPadR3));
+    const uint8_t comboIdx = GetPs4Settings().Data().toggleCombo;
+    const bool toggleChord = CheckToggleCombo(buttons, comboIdx);
     if (toggleChord && !m_prevToggleChord) {
         m_open = !m_open;
         if (m_open) {
             m_movingActive = false;
+            m_abilitiesPeekHeld = false;
             if (m_screen == Screen::PadAction) {
                 m_screen = Screen::ToyPad;
             }
@@ -1126,10 +1708,14 @@ bool OverlayUI::ProcessPadInput(uint32_t buttons, uint8_t lx, uint8_t ly) {
     m_prevToggleChord = toggleChord;
 
     if (!m_open) {
+        m_abilitiesPeekHeld = false;
         m_prevButtons = buttons;
         scePthreadMutexUnlock(&m_mutex);
         return false;
     }
+
+    // Hold R2 to peek abilities on ToyPad / Roster / PlusPicker
+    m_abilitiesPeekHeld = ((buttons & kPadR2) != 0);
 
     uint32_t dirMask = buttons & (kPadUp | kPadDown | kPadLeft | kPadRight);
     if (lx < 0x48) dirMask |= kPadLeft;
@@ -1170,6 +1756,9 @@ bool OverlayUI::ProcessPadInput(uint32_t buttons, uint8_t lx, uint8_t ly) {
     return stillOpen;
 }
 
+// ---------------------------------------------------------------------------
+// LED state & demo
+// ---------------------------------------------------------------------------
 void OverlayUI::UpdateLedAnimations(uint64_t nowUs) {
     LedPadState snap[3];
     uint8_t serial = 0;
@@ -1195,6 +1784,25 @@ void OverlayUI::UpdateLedAnimations(uint64_t nowUs) {
 }
 
 uint32_t OverlayUI::ComputeRegionLedColor(int regionIdx, uint64_t nowUs, bool* outLit) const {
+    if (!GetPs4Settings().Data().ledMirror) {
+        if (outLit) *outLit = false;
+        return Rgb(38, 52, 82);
+    }
+
+    // Active 6-second LED Demo mode triggered from Settings
+    if (m_ledDemoEndUs > nowUs) {
+        static constexpr uint32_t kDemoPalette[6] = {
+            Rgb(255, 45, 70), Rgb(255, 195, 30), Rgb(40, 235, 115),
+            Rgb(40, 195, 255), Rgb(140, 85, 255), Rgb(255, 70, 210),
+        };
+        const uint64_t step = (nowUs / 500000ull) + static_cast<uint64_t>(regionIdx * 2);
+        const uint32_t c0 = kDemoPalette[step % 6];
+        const uint32_t c1 = kDemoPalette[(step + 1) % 6];
+        const uint32_t t = static_cast<uint32_t>(((nowUs % 500000ull) * 255ull) / 500000ull);
+        if (outLit) *outLit = true;
+        return BlendColor(c0, c1, t);
+    }
+
     const LedAnimRegion& anim = m_ledAnim[regionIdx];
     if (!anim.valid || anim.wire.mode == 0) {
         if (outLit) *outLit = false;
@@ -1238,15 +1846,19 @@ uint32_t OverlayUI::ComputeRegionLedColor(int regionIdx, uint64_t nowUs, bool* o
     return BlendColor(c0, c1, t255);
 }
 
+// ---------------------------------------------------------------------------
+// Rendering
+// ---------------------------------------------------------------------------
 void OverlayUI::RenderBackground(uint32_t* fb) {
-    AssetImageView wp{};
-    const uint16_t wpId = static_cast<uint16_t>(kAssetWallpaper0 + (m_wallpaperIdx % kAssetWallpaperCount));
-    if (GetPs4Assets().GetImage(wpId, &wp)) {
-        BlitImageOpaque(fb, kOverlayWidth, kOverlayHeight, wp);
-        return;
+    const uint8_t wpIdx = GetPs4Settings().Data().wallpaperIndex;
+    if (wpIdx < kAssetWallpaperCount) {
+        AssetImageView wp{};
+        if (GetPs4Assets().GetImage(static_cast<uint16_t>(kAssetWallpaper0 + wpIdx), &wp)) {
+            BlitImageOpaque(fb, kOverlayWidth, kOverlayHeight, wp);
+            return;
+        }
     }
 
-    // Fallback: deep LEGO Dimensions portal gradient.
     for (int32_t y = 0; y < kOverlayHeight; ++y) {
         const uint8_t r = static_cast<uint8_t>(10 + (y * 8) / kOverlayHeight);
         const uint8_t g = static_cast<uint8_t>(14 + (y * 14) / kOverlayHeight);
@@ -1262,7 +1874,7 @@ void OverlayUI::RenderBackground(uint32_t* fb) {
 void OverlayUI::RenderHeader(uint32_t* fb) {
     Ps4Assets& assets = GetPs4Assets();
 
-    // Top-left: LEGO TOYPAD wordmark (exact Windows persistent header band).
+    // Persistent top-left wordmark
     AssetImageView wordmark{};
     if (assets.GetImage(kAssetWordmark, &wordmark)) {
         BlitImage(fb, kOverlayWidth, kOverlayHeight, wordmark, 26, 12);
@@ -1270,7 +1882,7 @@ void OverlayUI::RenderHeader(uint32_t* fb) {
         UiDrawText(fb, kFontLarge, 30, 26, "LEGO TOYPAD", Rgb(242, 248, 255));
     }
 
-    // Top-right: "by harrysof" marker vertically aligned with the wordmark band.
+    // Persistent top-right "by harrysof" mark
     AssetImageView credit{};
     if (assets.GetImage(kAssetByHarrysof, &credit)) {
         BlitImage(fb, kOverlayWidth, kOverlayHeight, credit,
@@ -1279,53 +1891,96 @@ void OverlayUI::RenderHeader(uint32_t* fb) {
         UiDrawTextRight(fb, kFontSmall, kOverlayWidth - 28, 46, "PS4 Edition", Rgb(170, 190, 220));
     }
 
-    // Top-center contextual badge / world logo
-    if (m_screen == Screen::Franchises) {
-        AssetImageView sortArt{};
-        if (assets.GetImage(kAssetSortDefault, &sortArt)) {
-            const int32_t pillW = sortArt.width + 44;
-            const int32_t pillH = 62;
+    auto drawSortPill = [&](uint16_t badgeAssetId, const char* fallbackText, uint32_t accentCol) {
+        AssetImageView art{};
+        if (badgeAssetId != kCatalogAssetNone && assets.GetImage(badgeAssetId, &art)) {
+            const int32_t pillW = art.width + 44;
+            const int32_t pillH = 60;
             const int32_t pillX = (kOverlayWidth - pillW) / 2;
-            const int32_t pillY = 24;
-            DrawShapeHalo(fb, pillX, pillY, pillW, pillH, 31.0f, false, Rgb(235, 242, 255), 14.0f, 70);
-            FillShapeAA(fb, pillX, pillY, pillW, pillH, 31.0f, false, Rgb(14, 18, 28), 200);
-            DrawShapeStroke(fb, pillX, pillY, pillW, pillH, 31.0f, false, Rgb(235, 242, 255), 2.0f, 210);
-            BlitImage(fb, kOverlayWidth, kOverlayHeight, sortArt,
-                      pillX + (pillW - sortArt.width) / 2,
-                      pillY + (pillH - sortArt.height) / 2);
+            const int32_t pillY = 22;
+            DrawShapeHalo(fb, pillX, pillY, pillW, pillH, 30.0f, false, accentCol, 14.0f, 80);
+            FillShapeAA(fb, pillX, pillY, pillW, pillH, 30.0f, false, Rgb(14, 18, 28), 205);
+            DrawShapeStroke(fb, pillX, pillY, pillW, pillH, 30.0f, false, accentCol, 2.0f, 215);
+            BlitImage(fb, kOverlayWidth, kOverlayHeight, art,
+                      pillX + (pillW - art.width) / 2,
+                      pillY + (pillH - art.height) / 2);
         } else {
-            UiDrawTextCentered(fb, kFontLarge, 400, 480, 38, "FRANCHISES", Rgb(240, 246, 255));
+            const int32_t pillW = UiMeasureText(kFontMedium, fallbackText) + 54;
+            const int32_t pillH = 50;
+            const int32_t pillX = (kOverlayWidth - pillW) / 2;
+            const int32_t pillY = 26;
+            DrawShapeHalo(fb, pillX, pillY, pillW, pillH, 25.0f, false, accentCol, 14.0f, 80);
+            FillShapeAA(fb, pillX, pillY, pillW, pillH, 25.0f, false, Rgb(14, 18, 28), 205);
+            DrawShapeStroke(fb, pillX, pillY, pillW, pillH, 25.0f, false, accentCol, 2.0f, 215);
+            UiDrawTextCentered(fb, kFontMedium, pillX, pillW, pillY + 13, fallbackText, Rgb(245, 248, 255));
         }
-    } else if (m_screen == Screen::Roster && m_activeFranchise < kCatalogFranchiseCount) {
-        const Ps4Franchise& fr = kCatalogFranchises[m_activeFranchise];
-        AssetImageView logo{};
-        if (fr.logoAssetId != kCatalogAssetNone && assets.GetImage(fr.logoAssetId, &logo)) {
-            const int32_t maxH = 74;
-            const int32_t maxW = 340;
-            int32_t dw = logo.width;
-            int32_t dh = logo.height;
-            if (dh > maxH) {
-                dw = (dw * maxH) / dh;
-                dh = maxH;
+    };
+
+    if (m_screen == Screen::Franchises) {
+        switch (m_sortMode) {
+        case SortMode::Year1:
+            drawSortPill(kAssetSortYear1, "YEAR 1", Rgb(80, 195, 255));
+            break;
+        case SortMode::Year2:
+            drawSortPill(kAssetSortYear2, "YEAR 2", Rgb(255, 190, 75));
+            break;
+        case SortMode::Abilities:
+            drawSortPill(kAssetSortAbilities, "ABILITIES", kAbilityViolet);
+            {
+                char flt[48];
+                snprintf(flt, sizeof(flt), "Filter: %s", AbilitySectionLabel(m_abilitySectionFilter));
+                UiDrawTextCentered(fb, kFontSmall, 440, 400, 92, flt, Rgb(208, 184, 255));
             }
-            if (dw > maxW) {
-                dh = (dh * maxW) / dw;
-                dw = maxW;
-            }
-            BlitImageScaled(fb, kOverlayWidth, kOverlayHeight, logo,
-                            (kOverlayWidth - dw) / 2, 20 + (maxH - dh) / 2, dw, dh);
-        } else {
-            UiDrawTextCentered(fb, kFontLarge, 340, 600, 38, fr.name, Rgb(245, 248, 255));
+            break;
+        default:
+            drawSortPill(kAssetSortDefault, "DEFAULT", Rgb(235, 242, 255));
+            break;
         }
-    } else if (m_screen == Screen::AllCharacters) {
-        const int32_t pillW = 250;
-        const int32_t pillH = 52;
-        const int32_t pillX = (kOverlayWidth - pillW) / 2;
-        const int32_t pillY = 28;
-        DrawShapeHalo(fb, pillX, pillY, pillW, pillH, 26.0f, false, Rgb(96, 200, 255), 14.0f, 80);
-        FillShapeAA(fb, pillX, pillY, pillW, pillH, 26.0f, false, Rgb(14, 20, 34), 210);
-        DrawShapeStroke(fb, pillX, pillY, pillW, pillH, 26.0f, false, Rgb(96, 200, 255), 2.0f, 210);
-        UiDrawTextCentered(fb, kFontMedium, pillX, pillW, pillY + 14, "ALL CHARACTERS", Rgb(240, 248, 255));
+    } else if (m_screen == Screen::Roster || m_screen == Screen::PlusPicker) {
+        if (m_rosterSource == RosterSource::Starter && m_screen == Screen::Roster) {
+            drawSortPill(kAssetSortStarter, "STARTER", Rgb(80, 180, 255));
+        } else if (m_rosterSource == RosterSource::Favorites && m_screen == Screen::Roster) {
+            AssetImageView favIcon{};
+            if (assets.GetImage(kAssetCustomBinIcon, &favIcon)) {
+                BlitImage(fb, kOverlayWidth, kOverlayHeight, favIcon,
+                          (kOverlayWidth - favIcon.width) / 2, 18);
+            } else {
+                drawSortPill(kCatalogAssetNone, "FAVORITES", kGoldStarColor);
+            }
+        } else if (m_rosterSource == RosterSource::AllChars && m_screen == Screen::Roster) {
+            drawSortPill(kCatalogAssetNone, "ALL CHARACTERS", Rgb(96, 200, 255));
+        } else if (m_rosterSource == RosterSource::Ability && m_activeAbility < kCatalogAbilityCount) {
+            const Ps4Ability& ab = kCatalogAbilities[m_activeAbility];
+            AssetImageView icon{};
+            if (ab.iconAssetId != kCatalogAssetNone && assets.GetImage(ab.iconAssetId, &icon)) {
+                BlitImageScaled(fb, kOverlayWidth, kOverlayHeight, icon,
+                                (kOverlayWidth - 58) / 2, 14, 58, 58);
+            }
+            UiDrawTextCentered(fb, kFontMedium, 340, 600, 78, ab.name, Rgb(225, 208, 255));
+        } else if (m_activeFranchise < kCatalogFranchiseCount) {
+            const Ps4Franchise& fr = kCatalogFranchises[m_activeFranchise];
+            AssetImageView logo{};
+            if (fr.logoAssetId != kCatalogAssetNone && assets.GetImage(fr.logoAssetId, &logo)) {
+                const int32_t maxH = 74;
+                const int32_t maxW = 340;
+                int32_t dw = logo.width;
+                int32_t dh = logo.height;
+                if (dh > maxH) {
+                    dw = (dw * maxH) / dh;
+                    dh = maxH;
+                }
+                if (dw > maxW) {
+                    dh = (dh * maxW) / dw;
+                    dw = maxW;
+                }
+                BlitImageScaled(fb, kOverlayWidth, kOverlayHeight, logo,
+                                (kOverlayWidth - dw) / 2, 20 + (maxH - dh) / 2, dw, dh);
+            } else {
+                UiDrawTextCentered(fb, kFontLarge, 340, 600, 38, fr.name, Rgb(245, 248, 255));
+            }
+        }
+    } else if (m_screen == Screen::Settings) {
+        drawSortPill(kCatalogAssetNone, "SETTINGS", kGoldStarColor);
     }
 }
 
@@ -1333,8 +1988,8 @@ void OverlayUI::RenderStatusToast(uint32_t* fb, uint64_t nowUs) {
     if (m_statusText[0] == '\0' || m_statusStartUs == 0) {
         return;
     }
-    constexpr uint64_t kHoldUs = 2200000ull;
-    constexpr uint64_t kFadeUs = 500000ull;
+    constexpr uint64_t kHoldUs = 2000000ull;
+    constexpr uint64_t kFadeUs = 450000ull;
     const uint64_t elapsed = nowUs >= m_statusStartUs ? (nowUs - m_statusStartUs) : 0;
     if (elapsed >= kHoldUs + kFadeUs && !m_movingActive) {
         return;
@@ -1354,7 +2009,11 @@ void OverlayUI::RenderStatusToast(uint32_t* fb, uint64_t nowUs) {
     const int32_t boxX = (kOverlayWidth - boxW) / 2;
     const int32_t boxY = 614;
 
-    const uint32_t borderCol = m_movingActive ? kMoveSourceGlow : Rgb(96, 200, 255);
+    uint32_t borderCol = Rgb(96, 200, 255);
+    if (m_movingActive || m_statusTone == ToastTone::Move) borderCol = Rgb(235, 195, 65);
+    else if (m_statusTone == ToastTone::Removed) borderCol = Rgb(235, 72, 72);
+    else if (m_statusTone == ToastTone::Added) borderCol = Rgb(92, 224, 132);
+
     DrawShapeHalo(fb, boxX, boxY, boxW, boxH, 22.0f, false, borderCol, 12.0f,
                   static_cast<uint8_t>(95.0f * alphaF));
     FillShapeAA(fb, boxX, boxY, boxW, boxH, 22.0f, false, Rgb(14, 20, 30),
@@ -1369,40 +2028,76 @@ void OverlayUI::RenderStatusToast(uint32_t* fb, uint64_t nowUs) {
 void OverlayUI::RenderFooter(uint32_t* fb, uint64_t nowUs) {
     RenderStatusToast(fb, nowUs);
 
-    // Subtle translucent bottom control bar with real DualShock 4 icons.
     FillShapeAA(fb, 20, 666, kOverlayWidth - 40, 42, 14.0f, false, Rgb(10, 14, 24), 175);
 
+    const bool swapped = GetPs4Settings().Data().swapConfirmBack;
+    const uint16_t icConfirm = swapped ? kAssetDs4Circle : kAssetDs4Cross;
+    const uint16_t icBack    = swapped ? kAssetDs4Cross  : kAssetDs4Circle;
+    const char* fkConfirm    = swapped ? "O" : "X";
+    const char* fkBack       = swapped ? "X" : "O";
+
     const int32_t cy = 687;
-    int32_t x = 40;
+    int32_t x = 38;
 
     if (m_screen == Screen::ToyPad) {
-        x = DrawDs4Hint(fb, x, cy, kAssetDs4Cross, "X", m_movingActive ? "Place Here" : "Actions", Rgb(88, 180, 255));
+        x = DrawDs4Hint(fb, x, cy, icConfirm, fkConfirm, m_movingActive ? "Place Here" : "Actions", Rgb(88, 180, 255));
         x = DrawDs4Hint(fb, x, cy, kAssetDs4Square, "SQ", m_movingActive ? "Cancel" : "Move", Rgb(235, 130, 215));
-        x = DrawDs4Hint(fb, x, cy, kAssetDs4Triangle, "TRI", "Clear", Rgb(95, 225, 175));
-        x = DrawDs4Hint(fb, x, cy, kAssetDs4R1, "R1", "All Chars", Rgb(255, 195, 85));
-        x = DrawDs4Hint(fb, x, cy, kAssetDs4Circle, "O", m_movingActive ? "Cancel" : "Close", Rgb(255, 110, 110));
-    } else if (m_screen == Screen::PadAction) {
-        x = DrawDs4Hint(fb, x, cy, kAssetDs4Cross, "X", "Confirm", Rgb(88, 180, 255));
-        x = DrawDs4Hint(fb, x, cy, kAssetDs4Circle, "O", "Back", Rgb(255, 110, 110));
-    } else if (m_screen == Screen::Franchises) {
-        x = DrawDs4Hint(fb, x, cy, kAssetDs4Cross, "X", "Open World", Rgb(88, 180, 255));
-        x = DrawDs4Hint(fb, x, cy, kAssetDs4R1, "R1", "All Characters", Rgb(255, 195, 85));
-        x = DrawDs4Hint(fb, x, cy, kAssetDs4Circle, "O", "Back to Pad", Rgb(255, 110, 110));
-    } else if (m_screen == Screen::Roster) {
-        x = DrawDs4Hint(fb, x, cy, kAssetDs4Cross, "X", "Place Figure", Rgb(88, 180, 255));
-        x = DrawDs4Hint(fb, x, cy, kAssetDs4Circle, "O", "Franchises", Rgb(255, 110, 110));
-    } else {
-        x = DrawDs4Hint(fb, x, cy, kAssetDs4Cross, "X", "Place Character", Rgb(88, 180, 255));
-        x = DrawDs4Hint(fb, x, cy, kAssetDs4L1, "L1", "Franchises", Rgb(255, 195, 85));
-        x = DrawDs4Hint(fb, x, cy, kAssetDs4Circle, "O", "Back to Pad", Rgb(255, 110, 110));
-    }
+        x = DrawDs4Hint(fb, x, cy, kAssetDs4L1, "L1", "Clear", Rgb(255, 120, 120));
+        x = DrawDs4Hint(fb, x, cy, kAssetDs4R1, "R1", "Load", Rgb(255, 195, 85));
+        x = DrawDs4Hint(fb, x, cy, icBack, fkBack, m_movingActive ? "Cancel" : "Close", Rgb(255, 110, 110));
 
-    // Right side: Auto-close toggle indicator + L3+R3 hint
-    char autoBuf[32];
-    snprintf(autoBuf, sizeof(autoBuf), "Auto-Close: %s", m_autoCloseOnLoad ? "ON" : "OFF");
-    int32_t rx = kOverlayWidth - 40 - UiMeasureText(kFontSmall, autoBuf) - 38;
-    DrawDs4Hint(fb, rx, cy, kAssetDs4Options, "OPT", autoBuf,
-                m_autoCloseOnLoad ? Rgb(110, 235, 155) : Rgb(155, 170, 195));
+        // Bottom-right Windows-style Triangle + Settings_text + optional R2 Abilities peek hint
+        Ps4Assets& assets = GetPs4Assets();
+        int32_t rx = kOverlayWidth - 36;
+        AssetImageView stText{};
+        AssetImageView triIcon{};
+        if (assets.GetImage(kAssetSettingsText, &stText) && assets.GetImage(kAssetDs4Triangle, &triIcon)) {
+            rx -= stText.width;
+            BlitImage(fb, kOverlayWidth, kOverlayHeight, stText, rx, cy - stText.height / 2);
+            rx -= (triIcon.width + 6);
+            BlitImage(fb, kOverlayWidth, kOverlayHeight, triIcon, rx, cy - triIcon.height / 2);
+            rx -= 18;
+        } else {
+            rx -= 115;
+            DrawDs4Hint(fb, rx, cy, kAssetDs4Triangle, "TRI", "Settings", Rgb(95, 225, 175));
+            rx -= 12;
+        }
+
+        const int32_t peekIdx = ResolveAbilitiesPeekEntryIndex();
+        if (peekIdx >= 0 && kCatalogEntries[peekIdx].abilityCount > 0) {
+            const int32_t abW = UiMeasureText(kFontSmall, "Abilities") + 42;
+            DrawDs4Hint(fb, rx - abW, cy, kAssetDs4R2, "R2", "Abilities", kAbilityViolet);
+        }
+    } else if (m_screen == Screen::PadAction) {
+        x = DrawDs4Hint(fb, x, cy, icConfirm, fkConfirm, "Confirm", Rgb(88, 180, 255));
+        x = DrawDs4Hint(fb, x, cy, icBack, fkBack, "Back", Rgb(255, 110, 110));
+    } else if (m_screen == Screen::Franchises) {
+        x = DrawDs4Hint(fb, x, cy, icConfirm, fkConfirm,
+                        m_sortMode == SortMode::Abilities ? "Filter Roster" : "Open World", Rgb(88, 180, 255));
+        x = DrawDs4Hint(fb, x, cy, kAssetDs4L1, "L1", "Prev Sort", Rgb(255, 195, 85));
+        x = DrawDs4Hint(fb, x, cy, kAssetDs4R1, "R1", "Next Sort", Rgb(255, 195, 85));
+        if (m_sortMode == SortMode::Abilities) {
+            x = DrawDs4Hint(fb, x, cy, kAssetDs4Triangle, "TRI", "Filter Category", kAbilityViolet);
+        }
+        x = DrawDs4Hint(fb, x, cy, icBack, fkBack, "Pad", Rgb(255, 110, 110));
+    } else if (m_screen == Screen::Roster || m_screen == Screen::PlusPicker) {
+        x = DrawDs4Hint(fb, x, cy, icConfirm, fkConfirm, "Select", Rgb(88, 180, 255));
+        x = DrawDs4Hint(fb, x, cy, kAssetDs4Triangle, "TRI", "Favorite", kGoldStarColor);
+        x = DrawDs4Hint(fb, x, cy, kAssetDs4R2, "R2", "Abilities (Hold)", kAbilityViolet);
+        if (m_screen == Screen::Roster &&
+            (m_rosterSource == RosterSource::Starter ||
+             m_rosterSource == RosterSource::Favorites ||
+             m_rosterSource == RosterSource::AllChars)) {
+            x = DrawDs4Hint(fb, x, cy, kAssetDs4L1, "L1", "Sort", Rgb(255, 195, 85));
+            x = DrawDs4Hint(fb, x, cy, kAssetDs4R1, "R1", "Sort", Rgb(255, 195, 85));
+        }
+        x = DrawDs4Hint(fb, x, cy, icBack, fkBack, "Back", Rgb(255, 110, 110));
+    } else if (m_screen == Screen::Settings) {
+        x = DrawDs4Hint(fb, x, cy, icConfirm, fkConfirm, "Toggle / Apply", Rgb(88, 180, 255));
+        x = DrawDs4Hint(fb, x, cy, icBack, fkBack, "Back to Pad", Rgb(255, 110, 110));
+        UiDrawTextRight(fb, kFontSmall, kOverlayWidth - 40, cy - 9, "Saved automatically to settings.ini",
+                        Rgb(175, 195, 225));
+    }
 }
 
 void OverlayUI::RenderActionButtons(uint32_t* fb) {
@@ -1441,7 +2136,6 @@ void OverlayUI::RenderToyPadScreen(uint32_t* fb, uint64_t nowUs) {
     SlotSnapshot slots[kMaxSlots];
     GetToypad().GetSlotSnapshot(slots);
 
-    // Region indices in m_ledAnim: 0 = center (pad 1), 1 = left (pad 2), 2 = right (pad 3).
     bool litRegion[3] = {false, false, false};
     uint32_t colRegion[3] = {
         ComputeRegionLedColor(0, nowUs, &litRegion[0]),
@@ -1450,8 +2144,9 @@ void OverlayUI::RenderToyPadScreen(uint32_t* fb, uint64_t nowUs) {
     };
 
     const float breath = FocusBreathFactor(nowUs);
+    const uint8_t skinIdx = GetPs4Settings().Data().padSkinIndex;
     const uint16_t skinBase = static_cast<uint16_t>(
-        kAssetPadDefaultBase + (m_padSkinIdx % kAssetPadSkinCount) * 7u);
+        kAssetPadDefaultBase + (skinIdx % kAssetPadSkinCount) * 7u);
     Ps4Assets& assets = GetPs4Assets();
 
     // Pass 1: Soft Toy Pad LED halos behind lit regions.
@@ -1472,7 +2167,6 @@ void OverlayUI::RenderToyPadScreen(uint32_t* fb, uint64_t nowUs) {
         const Ps4CatalogEntry* entry = st.occupied ? FindCatalogEntryById(st.figureId) : nullptr;
         const uint32_t occColor = entry ? (0xFF000000u | entry->colorRgb) : Rgb(96, 180, 118);
 
-        // Selection & move-source glowing halos (matching Windows DrawPad)
         if (selected) {
             DrawShapeHalo(fb, c.x, c.y, c.w, c.h, 18.0f, c.isCircle, kSelectionGlow,
                           20.0f, static_cast<uint8_t>(175.0f * breath));
@@ -1481,7 +2175,6 @@ void OverlayUI::RenderToyPadScreen(uint32_t* fb, uint64_t nowUs) {
             DrawShapeHalo(fb, c.x, c.y, c.w, c.h, 18.0f, c.isCircle, kMoveSourceGlow, 22.0f, 195);
         }
 
-        // Pad glass art (from Assets/Pads/<skin>/) or smooth rounded fallback
         AssetImageView padImg{};
         if (assets.GetImage(static_cast<uint16_t>(skinBase + i), &padImg)) {
             BlitImage(fb, kOverlayWidth, kOverlayHeight, padImg, c.x, c.y);
@@ -1489,18 +2182,15 @@ void OverlayUI::RenderToyPadScreen(uint32_t* fb, uint64_t nowUs) {
             FillShapeAA(fb, c.x, c.y, c.w, c.h, 18.0f, c.isCircle, Rgb(22, 32, 56), 215);
         }
 
-        // Subtle occupant tint over glass texture (matching Windows RenderPad alpha=42)
         if (st.occupied) {
             FillShapeAA(fb, c.x, c.y, c.w, c.h, 18.0f, c.isCircle, occColor, 42);
         }
 
-        // Live LED tint over pad face when that pad region is lit
         const int regIdx = (kSlotPad[i] == 1) ? 0 : (kSlotPad[i] == 2 ? 1 : 2);
         if (litRegion[regIdx]) {
             FillShapeAA(fb, c.x, c.y, c.w, c.h, 18.0f, c.isCircle, colRegion[regIdx], 72);
         }
 
-        // Crisp double border for selected pad, or colored border for occupied/move-source/idle
         if (selected) {
             DrawShapeStroke(fb, c.x, c.y, c.w, c.h, 18.0f, c.isCircle, kSelectionGlow, 6.5f, 85);
             DrawShapeStroke(fb, c.x, c.y, c.w, c.h, 18.0f, c.isCircle, kSelectionGlow, 2.6f, 235);
@@ -1512,7 +2202,7 @@ void OverlayUI::RenderToyPadScreen(uint32_t* fb, uint64_t nowUs) {
         }
     }
 
-    // Pass 3: Occupant circular portraits drawn on top of LED tint (matching Windows DrawPadOccupant).
+    // Pass 3: Occupant circular portraits
     for (uint8_t i = 0; i < kMaxSlots; ++i) {
         const SlotSnapshot& st = slots[i];
         if (!st.occupied) continue;
@@ -1538,12 +2228,12 @@ void OverlayUI::RenderToyPadScreen(uint32_t* fb, uint64_t nowUs) {
         }
     }
 
-    // Pass 4: Floating 3-button action bar when in PadAction mode.
+    // Pass 4: Floating 3-button action bar when in PadAction mode
     if (m_screen == Screen::PadAction) {
         RenderActionButtons(fb);
     }
 
-    // Pass 5: Focused occupied pad's figure name outside the pad (matching Windows DrawOccupantLabel).
+    // Pass 5: Focused occupied pad's figure name outside the pad
     if (m_selectedSlot < kMaxSlots && slots[m_selectedSlot].occupied) {
         const SlotSnapshot& st = slots[m_selectedSlot];
         const Ps4CatalogEntry* entry = FindCatalogEntryById(st.figureId);
@@ -1554,33 +2244,36 @@ void OverlayUI::RenderToyPadScreen(uint32_t* fb, uint64_t nowUs) {
         const uint32_t labelCol = 0xD8ECF2FAu;
 
         if (m_selectedSlot >= 3) {
-            // Centered below the lower pad row (clear of action buttons when open)
             const int32_t ly = (m_screen == Screen::PadAction) ? (c.y + c.h + 62) : (c.y + c.h + 14);
             UiDrawTextCentered(fb, kFontMedium, c.x - 40, c.w + 80, ly, name, labelCol);
         } else if (m_selectedSlot == 2) {
-            // Left of Right-Upper pad
             UiDrawTextRight(fb, kFontMedium, c.x - 18, c.y + c.h / 2 - 12, name, labelCol, 240);
         } else {
-            // Right of Left-Upper or Center pad
             UiDrawText(fb, kFontMedium, c.x + c.w + 18, c.y + c.h / 2 - 12, name, labelCol, 260);
         }
     }
 }
 
 void OverlayUI::RenderFranchiseScreen(uint32_t* fb, uint64_t nowUs) {
+    if (m_sortMode == SortMode::Abilities) {
+        RenderAbilityGrid(fb, nowUs);
+        return;
+    }
+
     Ps4Assets& assets = GetPs4Assets();
     AssetImageView worldTile{};
     const bool hasWorldTile = assets.GetImage(kAssetWorldTile, &worldTile);
     const float breath = FocusBreathFactor(nowUs);
+    const size_t totalTiles = static_cast<size_t>(m_franchiseListCount) + (m_showFavoritesTile ? 1u : 0u);
 
     for (int32_t r = 0; r < kFranchiseVisibleRows; ++r) {
         const int32_t rowIdx = static_cast<int32_t>(m_franchiseScrollRow) + r;
         for (int32_t c = 0; c < kFranchiseCols; ++c) {
-            const size_t idx = static_cast<size_t>(rowIdx * kFranchiseCols + c);
-            if (idx >= kCatalogFranchiseCount) continue;
+            const size_t tileIdx = static_cast<size_t>(rowIdx * kFranchiseCols + c);
+            if (tileIdx >= totalTiles) continue;
 
-            const Ps4Franchise& fr = kCatalogFranchises[idx];
-            const bool focused = (idx == m_franchiseCursor);
+            const bool isFavTile = (m_showFavoritesTile && tileIdx == 0);
+            const bool focused = (tileIdx == m_franchiseCursor);
             const int32_t x = kFranchiseOriginX + c * (kFranchiseTileW + kFranchiseGapX);
             const int32_t y = kFranchiseOriginY + r * (kFranchiseTileH + kFranchiseGapY);
 
@@ -1596,15 +2289,29 @@ void OverlayUI::RenderFranchiseScreen(uint32_t* fb, uint64_t nowUs) {
                             focused ? Rgb(36, 52, 90) : Rgb(20, 28, 52), 220);
             }
 
-            // World logo centered inside tile
-            AssetImageView logo{};
-            if (fr.logoAssetId != kCatalogAssetNone && assets.GetImage(fr.logoAssetId, &logo)) {
-                const int32_t lx = x + (kFranchiseTileW - logo.width) / 2;
-                const int32_t ly = y + (kFranchiseTileH - logo.height) / 2;
-                BlitImage(fb, kOverlayWidth, kOverlayHeight, logo, lx, ly);
+            if (isFavTile) {
+                AssetImageView favIcon{};
+                if (assets.GetImage(kAssetCustomBinIcon, &favIcon)) {
+                    BlitImage(fb, kOverlayWidth, kOverlayHeight, favIcon,
+                              x + (kFranchiseTileW - favIcon.width) / 2,
+                              y + (kFranchiseTileH - favIcon.height) / 2 - 8);
+                    UiDrawTextCentered(fb, kFontSmall, x, kFranchiseTileW, y + kFranchiseTileH - 26,
+                                       "Favorites", kGoldStarColor);
+                } else {
+                    UiDrawTextCentered(fb, kFontMedium, x, kFranchiseTileW, y + 44, "FAVORITES", kGoldStarColor);
+                }
             } else {
-                UiDrawTextWrappedCentered(fb, kFontMedium, x + 12, kFranchiseTileW - 24,
-                                          y + 38, 2, fr.name, Rgb(238, 244, 255));
+                const uint16_t frIdx = m_franchiseList[m_showFavoritesTile ? (tileIdx - 1) : tileIdx];
+                const Ps4Franchise& fr = kCatalogFranchises[frIdx];
+                AssetImageView logo{};
+                if (fr.logoAssetId != kCatalogAssetNone && assets.GetImage(fr.logoAssetId, &logo)) {
+                    const int32_t lx = x + (kFranchiseTileW - logo.width) / 2;
+                    const int32_t ly = y + (kFranchiseTileH - logo.height) / 2;
+                    BlitImage(fb, kOverlayWidth, kOverlayHeight, logo, lx, ly);
+                } else {
+                    UiDrawTextWrappedCentered(fb, kFontMedium, x + 12, kFranchiseTileW - 24,
+                                              y + 38, 2, fr.name, Rgb(238, 244, 255));
+                }
             }
 
             if (focused) {
@@ -1619,18 +2326,72 @@ void OverlayUI::RenderFranchiseScreen(uint32_t* fb, uint64_t nowUs) {
         }
     }
 
-    const int32_t totalRows = (static_cast<int32_t>(kCatalogFranchiseCount) + kFranchiseCols - 1) / kFranchiseCols;
+    const int32_t totalRows = (static_cast<int32_t>(totalTiles) + kFranchiseCols - 1) / kFranchiseCols;
     const int32_t trackBottom = kFranchiseOriginY +
         (kFranchiseVisibleRows - 1) * (kFranchiseTileH + kFranchiseGapY) + kFranchiseTileH;
     DrawScrollBar(fb, kFranchiseOriginY, trackBottom, totalRows, kFranchiseVisibleRows, m_franchiseScrollRow);
 }
 
+void OverlayUI::RenderAbilityGrid(uint32_t* fb, uint64_t nowUs) {
+    Ps4Assets& assets = GetPs4Assets();
+    AssetImageView abTile{};
+    const bool hasAbTile = assets.GetImage(kAssetAbilitiesTile, &abTile);
+    const float breath = FocusBreathFactor(nowUs);
+
+    for (int32_t r = 0; r < kAbilityVisibleRows; ++r) {
+        const int32_t rowIdx = static_cast<int32_t>(m_abilityScrollRow) + r;
+        for (int32_t c = 0; c < kAbilityCols; ++c) {
+            const uint16_t idx = static_cast<uint16_t>(rowIdx * kAbilityCols + c);
+            if (idx >= m_abilityListCount) continue;
+
+            const Ps4Ability& ab = kCatalogAbilities[m_abilityList[idx]];
+            const bool focused = (idx == m_abilityCursor);
+            const int32_t x = kAbilityOriginX + c * (kAbilityTileW + kAbilityGapX);
+            const int32_t y = kAbilityOriginY + r * kAbilityPitchY;
+
+            if (focused) {
+                DrawShapeHalo(fb, x, y, kAbilityTileW, kAbilityTileH, 14.0f, false,
+                              kSelectionGlow, 16.0f, static_cast<uint8_t>(180.0f * breath));
+            }
+
+            if (hasAbTile) {
+                BlitImage(fb, kOverlayWidth, kOverlayHeight, abTile, x, y);
+            } else {
+                FillShapeAA(fb, x, y, kAbilityTileW, kAbilityTileH, 14.0f, false,
+                            focused ? Rgb(44, 34, 78) : Rgb(22, 24, 44), 220);
+            }
+
+            AssetImageView icon{};
+            if (ab.iconAssetId != kCatalogAssetNone && assets.GetImage(ab.iconAssetId, &icon)) {
+                BlitImage(fb, kOverlayWidth, kOverlayHeight, icon,
+                          x + (kAbilityTileW - icon.width) / 2,
+                          y + (kAbilityTileH - icon.height) / 2);
+            } else {
+                DrawPortraitFallback(fb, x + (kAbilityTileW - 76) / 2, y + 17, 76,
+                                     ab.name[0], 0xFF000000u | ab.colorRgb, focused);
+            }
+
+            if (focused) {
+                DrawShapeStroke(fb, x, y, kAbilityTileW, kAbilityTileH, 14.0f, false, kSelectionGlow, 5.5f, 90);
+                DrawShapeStroke(fb, x, y, kAbilityTileW, kAbilityTileH, 14.0f, false, kSelectionGlow, 2.4f, 240);
+            } else {
+                DrawShapeStroke(fb, x, y, kAbilityTileW, kAbilityTileH, 14.0f, false, kAbilityViolet, 1.2f, 95);
+            }
+
+            UiDrawTextWrappedCentered(fb, kFontSmall, x + 8, kAbilityTileW - 16,
+                                      y + kAbilityTileH + 6, 2, ab.name,
+                                      focused ? Rgb(255, 240, 195) : Rgb(220, 226, 240));
+        }
+    }
+
+    const int32_t totalRows = (static_cast<int32_t>(m_abilityListCount) + kAbilityCols - 1) / kAbilityCols;
+    const int32_t trackBottom = kAbilityOriginY + (kAbilityVisibleRows - 1) * kAbilityPitchY + kAbilityTileH + 34;
+    DrawScrollBar(fb, kAbilityOriginY, trackBottom, totalRows, kAbilityVisibleRows, m_abilityScrollRow);
+}
+
 void OverlayUI::RenderRosterScreen(uint32_t* fb, uint64_t nowUs) {
-    if (m_activeFranchise >= kCatalogFranchiseCount) return;
-    const Ps4Franchise& fr = kCatalogFranchises[m_activeFranchise];
     Ps4Assets& assets = GetPs4Assets();
 
-    // Large translucent panel behind the portrait grid (exact Windows characters_tile.png).
     AssetImageView panel{};
     if (assets.GetImage(kAssetCharactersTile, &panel)) {
         BlitImageScaled(fb, kOverlayWidth, kOverlayHeight, panel,
@@ -1642,14 +2403,24 @@ void OverlayUI::RenderRosterScreen(uint32_t* fb, uint64_t nowUs) {
                         18.0f, false, Rgb(90, 115, 160), 1.5f, 120);
     }
 
+    if (m_rosterCount == 0) {
+        const char* emptyMsg = (m_rosterSource == RosterSource::Favorites)
+                                   ? "No favorites yet - press Triangle on any figure to add one!"
+                                   : "No figures match this filter.";
+        UiDrawTextCentered(fb, kFontMedium, kRosterPanelX, kRosterPanelW, kRosterPanelY + 236,
+                           emptyMsg, Rgb(215, 226, 242));
+        return;
+    }
+
+    const uint16_t charCnt = GetRosterCharCount();
     const uint16_t charRows = GetRosterCharRows();
     const uint16_t totalRows = GetRosterTotalRows();
-    const bool showSep = (fr.charCount > 0 && fr.vehicleCount > 0 &&
+    const bool hasVeh = (m_rosterCount > charCnt);
+    const bool showSep = (charCnt > 0 && hasVeh &&
                           charRows > m_rosterScrollRow &&
                           charRows < m_rosterScrollRow + kRosterVisibleRows);
     const int32_t sepExtraGap = showSep ? 22 : 0;
 
-    // Vertically center the visible rows inside the panel when fewer than 3 rows exist.
     const int32_t visibleCount = (totalRows - m_rosterScrollRow) < kRosterVisibleRows
                                      ? static_cast<int32_t>(totalRows - m_rosterScrollRow)
                                      : kRosterVisibleRows;
@@ -1661,14 +2432,12 @@ void OverlayUI::RenderRosterScreen(uint32_t* fb, uint64_t nowUs) {
     const int32_t originX = kRosterPanelX + (kRosterPanelW - gridW) / 2;
     const int32_t diam = 104;
     const float breath = FocusBreathFactor(nowUs);
+    const Ps4Settings& settings = GetPs4Settings();
 
-    // Draw Windows-style rounded white separator bar between Characters and Vehicles
     if (showSep) {
         const int32_t sepRowOffset = static_cast<int32_t>(charRows - m_rosterScrollRow);
         const int32_t sepY = originY + sepRowOffset * kRosterPitchY + 4;
-        const int32_t sepW = 240;
-        const int32_t sepX = (kOverlayWidth - sepW) / 2;
-        FillShapeAA(fb, sepX, sepY, sepW, 6, 3.0f, false, Rgb(240, 245, 255), 185);
+        FillShapeAA(fb, (kOverlayWidth - 240) / 2, sepY, 240, 6, 3.0f, false, Rgb(240, 245, 255), 185);
     }
 
     for (int32_t r = 0; r < kRosterVisibleRows; ++r) {
@@ -1676,7 +2445,6 @@ void OverlayUI::RenderRosterScreen(uint32_t* fb, uint64_t nowUs) {
         if (visualRow >= totalRows) break;
 
         const uint16_t rowCnt = GetRosterRowItemCount(visualRow);
-        // Center incomplete rows cleanly (matching Windows GetRosterRowColumnOffset)
         const int32_t rowOffsetX = ((kRosterCols - static_cast<int32_t>(rowCnt)) * kRosterPitchX) / 2;
         int32_t y = originY + r * kRosterPitchY;
         if (showSep && visualRow >= charRows) {
@@ -1684,9 +2452,10 @@ void OverlayUI::RenderRosterScreen(uint32_t* fb, uint64_t nowUs) {
         }
 
         for (uint16_t col = 0; col < rowCnt; ++col) {
-            const uint16_t localIdx = GetRosterEntryLocalIndex(visualRow, col);
-            const Ps4CatalogEntry& e = kCatalogEntries[fr.firstEntry + localIdx];
-            const bool focused = (localIdx == m_rosterCursor);
+            const uint16_t slotIdx = GetRosterSlotIndex(visualRow, col);
+            const RosterSlot& slot = m_rosterSlots[slotIdx];
+            const Ps4CatalogEntry& e = kCatalogEntries[slot.entryIndex];
+            const bool focused = (slotIdx == m_rosterCursor);
             const uint32_t ringCol = 0xFF000000u | e.colorRgb;
 
             const int32_t cellX = originX + rowOffsetX + static_cast<int32_t>(col) * kRosterPitchX;
@@ -1698,29 +2467,30 @@ void OverlayUI::RenderRosterScreen(uint32_t* fb, uint64_t nowUs) {
                               16.0f, static_cast<uint8_t>(205.0f * breath));
             }
 
-            AssetImageView portrait{};
-            if (e.portraitAssetId != kCatalogAssetNone && assets.GetImage(e.portraitAssetId, &portrait)) {
-                BlitImageScaled(fb, kOverlayWidth, kOverlayHeight, portrait, cx, cy, diam, diam);
+            if (slot.kind == RosterSlotKind::Plus) {
+                DrawPlusTile(fb, cx, cy, diam, ringCol, focused);
+                UiDrawTextCentered(fb, kFontSmall, cellX + 8, kRosterPitchX - 16, cy + diam + 6,
+                                   "Builds (+)", focused ? Rgb(255, 238, 192) : Rgb(200, 212, 230));
             } else {
-                DrawPortraitFallback(fb, cx, cy, diam, e.name[0], ringCol, focused);
-            }
+                AssetImageView portrait{};
+                if (e.portraitAssetId != kCatalogAssetNone && assets.GetImage(e.portraitAssetId, &portrait)) {
+                    BlitImageScaled(fb, kOverlayWidth, kOverlayHeight, portrait, cx, cy, diam, diam);
+                } else {
+                    DrawPortraitFallback(fb, cx, cy, diam, e.name[0], ringCol, focused);
+                }
 
-            if (focused) {
-                DrawShapeStroke(fb, cx, cy, diam, diam, 0.0f, true, ringCol, 3.6f, 255);
-            }
+                if (focused) {
+                    DrawShapeStroke(fb, cx, cy, diam, diam, 0.0f, true, ringCol, 3.6f, 255);
+                }
 
-            // Build badge for vehicles (V1/V2/V3) in top-right of portrait
-            if (e.isVehicle && e.buildNum > 0) {
-                char bStr[8];
-                snprintf(bStr, sizeof(bStr), "B%u", static_cast<unsigned>(e.buildNum));
-                FillShapeAA(fb, cx + diam - 28, cy + 2, 28, 20, 9.0f, false, Rgb(18, 24, 38), 220);
-                DrawShapeStroke(fb, cx + diam - 28, cy + 2, 28, 20, 9.0f, false, ringCol, 1.4f, 220);
-                UiDrawTextCentered(fb, kFontSmall, cx + diam - 28, 28, cy + 2, bStr, Rgb(245, 248, 255));
-            }
+                if (m_rosterSource != RosterSource::Favorites && settings.IsFavorite(e.figureId)) {
+                    DrawFavoriteStar(fb, cx + diam - 10, cy + 10);
+                }
 
-            UiDrawTextWrappedCentered(fb, kFontSmall, cellX + 8, kRosterPitchX - 16,
-                                      cy + diam + 6, 2, e.name,
-                                      focused ? Rgb(255, 238, 192) : Rgb(218, 226, 238));
+                UiDrawTextWrappedCentered(fb, kFontSmall, cellX + 8, kRosterPitchX - 16,
+                                          cy + diam + 6, 2, e.name,
+                                          focused ? Rgb(255, 238, 192) : Rgb(218, 226, 238));
+            }
         }
     }
 
@@ -1728,65 +2498,238 @@ void OverlayUI::RenderRosterScreen(uint32_t* fb, uint64_t nowUs) {
                   totalRows, kRosterVisibleRows, m_rosterScrollRow);
 }
 
-void OverlayUI::RenderAllCharsScreen(uint32_t* fb, uint64_t nowUs) {
+void OverlayUI::RenderPlusPickerScreen(uint32_t* fb, uint64_t nowUs) {
+    if (m_plusGroupIndex >= kCatalogVehicleGroupCount) return;
+    const Ps4VehicleGroup& vg = kCatalogVehicleGroups[m_plusGroupIndex];
+    if (vg.buildCount == 0) return;
+
     Ps4Assets& assets = GetPs4Assets();
+    const Ps4Settings& settings = GetPs4Settings();
+    const float breath = FocusBreathFactor(nowUs);
+
+    const int32_t diam = 120;
+    const int32_t stepX = 230;
+    const int32_t panelW = static_cast<int32_t>(vg.buildCount) * stepX + 80;
+    const int32_t panelH = 290;
+    const int32_t panelX = (kOverlayWidth - panelW) / 2;
+    const int32_t panelY = 195;
 
     AssetImageView panel{};
     if (assets.GetImage(kAssetCharactersTile, &panel)) {
+        BlitImageScaled(fb, kOverlayWidth, kOverlayHeight, panel, panelX, panelY, panelW, panelH);
+    } else {
+        FillShapeAA(fb, panelX, panelY, panelW, panelH, 18.0f, false, Rgb(14, 20, 36), 210);
+    }
+    DrawShapeStroke(fb, panelX, panelY, panelW, panelH, 18.0f, false, Rgb(130, 155, 195), 1.6f, 130);
+
+    UiDrawTextCentered(fb, kFontMedium, panelX, panelW, panelY + 18, vg.baseName, Rgb(240, 246, 255));
+
+    const int32_t startX = panelX + (panelW - static_cast<int32_t>(vg.buildCount) * stepX) / 2;
+    const int32_t circleY = panelY + 64;
+
+    for (uint8_t b = 0; b < vg.buildCount; ++b) {
+        const Ps4CatalogEntry& e = kCatalogEntries[vg.firstEntry + b];
+        const bool focused = (b == m_plusBuildCursor);
+        const uint32_t ringCol = 0xFF000000u | e.colorRgb;
+        const int32_t cellX = startX + static_cast<int32_t>(b) * stepX;
+        const int32_t cx = cellX + (stepX - diam) / 2;
+
+        if (focused) {
+            DrawShapeHalo(fb, cx, circleY, diam, diam, 0.0f, true, ringCol,
+                          18.0f, static_cast<uint8_t>(215.0f * breath));
+        }
+
+        AssetImageView portrait{};
+        if (e.portraitAssetId != kCatalogAssetNone && assets.GetImage(e.portraitAssetId, &portrait)) {
+            BlitImageScaled(fb, kOverlayWidth, kOverlayHeight, portrait, cx, circleY, diam, diam);
+        } else {
+            DrawPortraitFallback(fb, cx, circleY, diam, e.name[0], ringCol, focused);
+        }
+
+        if (focused) {
+            DrawShapeStroke(fb, cx, circleY, diam, diam, 0.0f, true, ringCol, 4.0f, 255);
+        }
+
+        if (settings.IsFavorite(e.figureId)) {
+            DrawFavoriteStar(fb, cx + diam - 10, circleY + 10);
+        }
+
+        char bTag[16];
+        snprintf(bTag, sizeof(bTag), "Build %u", static_cast<unsigned>(e.buildNum ? e.buildNum : (b + 1)));
+        UiDrawTextCentered(fb, kFontSmall, cellX + 8, stepX - 16, circleY + diam + 10,
+                           bTag, Rgb(165, 185, 215));
+        UiDrawTextWrappedCentered(fb, kFontMedium, cellX + 8, stepX - 16, circleY + diam + 32, 2,
+                                  e.name, focused ? Rgb(255, 238, 192) : Rgb(225, 232, 245));
+    }
+}
+
+void OverlayUI::RenderSettingsScreen(uint32_t* fb) {
+    Ps4Assets& assets = GetPs4Assets();
+    const Ps4SettingsData& cfg = GetPs4Settings().Data();
+
+    AssetImageView panel{};
+    if (assets.GetImage(kAssetSettingsTile, &panel) || assets.GetImage(kAssetCharactersTile, &panel)) {
         BlitImageScaled(fb, kOverlayWidth, kOverlayHeight, panel,
                         kRosterPanelX, kRosterPanelY, kRosterPanelW, kRosterPanelH);
     } else {
         FillShapeAA(fb, kRosterPanelX, kRosterPanelY, kRosterPanelW, kRosterPanelH,
-                    18.0f, false, Rgb(14, 20, 36), 195);
+                    18.0f, false, Rgb(14, 20, 36), 210);
     }
 
-    const int32_t pitchX = 180;
-    const int32_t pitchY = 160;
-    const int32_t gridW = kAllCharCols * pitchX;
-    const int32_t originX = kRosterPanelX + (kRosterPanelW - gridW) / 2;
-    const int32_t originY = kRosterPanelY + 24;
-    const int32_t diam = 96;
-    const float breath = FocusBreathFactor(nowUs);
+    const int32_t rowH = 42;
+    const int32_t topY = kRosterPanelY + 24;
 
-    for (int32_t r = 0; r < kAllCharVisibleRows; ++r) {
-        const int32_t rowIdx = static_cast<int32_t>(m_allCharScrollRow) + r;
-        for (int32_t c = 0; c < kAllCharCols; ++c) {
-            const uint16_t idx = static_cast<uint16_t>(rowIdx * kAllCharCols + c);
-            if (idx >= m_allCharCount) continue;
+    for (uint8_t vis = 0; vis < kSettingsVisibleRows; ++vis) {
+        const uint8_t idx = static_cast<uint8_t>(m_settingsScrollRow + vis);
+        if (idx >= kSettingsRowCount) break;
 
-            const Ps4CatalogEntry& e = kCatalogEntries[m_allCharIndices[idx]];
-            const bool focused = (idx == m_allCharCursor);
-            const uint32_t ringCol = 0xFF000000u | e.colorRgb;
+        const int32_t y = topY + static_cast<int32_t>(vis) * rowH;
+        const auto id = static_cast<SettingRowId>(idx);
 
-            const int32_t cellX = originX + c * pitchX;
-            const int32_t cx = cellX + (pitchX - diam) / 2;
-            const int32_t cy = originY + r * pitchY;
+        if (IsSettingsHeading(idx)) {
+            const char* heading = "";
+            if (id == SettingRowId::HeadAppearance) heading = "APPEARANCE";
+            else if (id == SettingRowId::HeadGameplay) heading = "GAMEPLAY";
+            else if (id == SettingRowId::HeadControls) heading = "CONTROLS";
+            else if (id == SettingRowId::HeadSystem) heading = "SYSTEM";
 
-            if (focused) {
-                DrawShapeHalo(fb, cx, cy, diam, diam, 0.0f, true, ringCol,
-                              15.0f, static_cast<uint8_t>(200.0f * breath));
+            UiDrawTextCentered(fb, kFontMedium, kRosterPanelX, kRosterPanelW, y + 9, heading, kGoldStarColor);
+            const int32_t tw = UiMeasureText(kFontMedium, heading);
+            const int32_t center = kRosterPanelX + kRosterPanelW / 2;
+            const int32_t gap = tw / 2 + 18;
+            const int32_t leftEdge = kRosterPanelX + 34;
+            const int32_t rightEdge = kRosterPanelX + kRosterPanelW - 34;
+            if (center - gap > leftEdge) {
+                FillRectAlpha(fb, leftEdge, y + rowH / 2, center - gap - leftEdge, 2, kGoldStarColor, 95);
             }
-
-            AssetImageView portrait{};
-            if (e.portraitAssetId != kCatalogAssetNone && assets.GetImage(e.portraitAssetId, &portrait)) {
-                BlitImageScaled(fb, kOverlayWidth, kOverlayHeight, portrait, cx, cy, diam, diam);
-            } else {
-                DrawPortraitFallback(fb, cx, cy, diam, e.name[0], ringCol, focused);
+            if (rightEdge > center + gap) {
+                FillRectAlpha(fb, center + gap, y + rowH / 2, rightEdge - (center + gap), 2, kGoldStarColor, 95);
             }
+            continue;
+        }
 
-            if (focused) {
-                DrawShapeStroke(fb, cx, cy, diam, diam, 0.0f, true, ringCol, 3.4f, 255);
-            }
+        const bool selected = (idx == m_settingsCursor);
+        if (selected) {
+            FillShapeVerticalGradAA(fb, kRosterPanelX + 20, y + 2, kRosterPanelW - 40, rowH - 4,
+                                    9.0f, Rgb(58, 110, 176), Rgb(32, 74, 130), 235);
+            DrawShapeStroke(fb, kRosterPanelX + 20, y + 2, kRosterPanelW - 40, rowH - 4,
+                            9.0f, false, Rgb(135, 195, 255), 1.4f, 160);
+        }
 
-            UiDrawTextWrappedCentered(fb, kFontSmall, cellX + 6, pitchX - 12,
-                                      cy + diam + 6, 2, e.name,
-                                      focused ? Rgb(255, 238, 192) : Rgb(220, 228, 240));
+        const char* label = "";
+        const char* val = "";
+        uint32_t valCol = Rgb(255, 214, 140);
+
+        switch (id) {
+        case SettingRowId::Wallpaper:
+            label = "Background Wallpaper: ";
+            val = GetWallpaperName(cfg.wallpaperIndex);
+            break;
+        case SettingRowId::PadSkin:
+            label = "Toy Pad Skin: ";
+            val = GetPadSkinName(cfg.padSkinIndex);
+            break;
+        case SettingRowId::LedMirror:
+            label = "Toy Pad LED Mirror: ";
+            val = cfg.ledMirror ? "ON" : "OFF";
+            valCol = cfg.ledMirror ? Rgb(126, 226, 142) : Rgb(255, 108, 108);
+            break;
+        case SettingRowId::LedDemo:
+            label = "Test LED Rainbow Demo";
+            val = "[Press Confirm]";
+            valCol = Rgb(140, 215, 255);
+            break;
+        case SettingRowId::FastLoading:
+            label = "Fast Loading (Auto-Close after Load): ";
+            val = cfg.fastLoading ? "ON" : "OFF";
+            valCol = cfg.fastLoading ? Rgb(126, 226, 142) : Rgb(255, 108, 108);
+            break;
+        case SettingRowId::WritableTags:
+            label = "Writable Vehicle Tags (/data/LegoToypad/tags): ";
+            val = cfg.writableTags ? "ON" : "OFF";
+            valCol = cfg.writableTags ? Rgb(126, 226, 142) : Rgb(255, 108, 108);
+            break;
+        case SettingRowId::ClearAllPads:
+            label = "Clear All 7 Pads Now";
+            val = "[Press Confirm]";
+            valCol = Rgb(255, 130, 130);
+            break;
+        case SettingRowId::ToggleCombo:
+            label = "Overlay Toggle Shortcut: ";
+            val = GetToggleComboName(cfg.toggleCombo);
+            break;
+        case SettingRowId::SwapConfirmBack:
+            label = "Confirm / Back Buttons: ";
+            val = cfg.swapConfirmBack ? "Circle / Cross (JP/Asia)" : "Cross / Circle (Default)";
+            break;
+        case SettingRowId::ResetDefaults:
+            label = "Reset Settings to Defaults";
+            val = "[Press Confirm]";
+            valCol = Rgb(255, 175, 110);
+            break;
+        default:
+            break;
+        }
+
+        const int32_t labelX = kRosterPanelX + 42;
+        UiDrawText(fb, kFontMedium, labelX, y + 9, label,
+                   selected ? Rgb(255, 255, 255) : Rgb(228, 234, 244));
+        if (val[0] != '\0') {
+            const int32_t lw = UiMeasureText(kFontMedium, label);
+            UiDrawText(fb, kFontMedium, labelX + lw + 6, y + 9, val, valCol);
         }
     }
 
-    const int32_t totalRows = (static_cast<int32_t>(m_allCharCount) + kAllCharCols - 1) / kAllCharCols;
-    DrawScrollBar(fb, kRosterPanelY + 18, kRosterPanelY + kRosterPanelH - 18,
-                  totalRows, kAllCharVisibleRows, m_allCharScrollRow);
+    DrawScrollBar(fb, topY, topY + kSettingsVisibleRows * rowH,
+                  kSettingsRowCount, kSettingsVisibleRows, m_settingsScrollRow);
+}
+
+void OverlayUI::RenderAbilitiesPeekPanel(uint32_t* fb, int32_t entryIdx) {
+    if (entryIdx < 0 || static_cast<size_t>(entryIdx) >= kCatalogEntryCount) return;
+    const Ps4CatalogEntry& e = kCatalogEntries[entryIdx];
+    if (e.abilityCount == 0) return;
+
+    Ps4Assets& assets = GetPs4Assets();
+    const uint8_t count = e.abilityCount;
+
+    int32_t cols = count < 2 ? count : 2;
+    if (count > 4) cols = 3;
+    if (count > 9) cols = 4;
+    if (count > 12) cols = 5;
+    const int32_t rows = (static_cast<int32_t>(count) + cols - 1) / cols;
+
+    const int32_t iconSize = (rows >= 4) ? 74 : 84;
+    const int32_t gap = 16;
+    const int32_t pad = 24;
+    const int32_t headerH = 38;
+
+    const int32_t boxW = cols * iconSize + (cols - 1) * gap + pad * 2;
+    const int32_t boxH = headerH + rows * iconSize + (rows - 1) * gap + pad * 2;
+    const int32_t boxX = (kOverlayWidth - boxW) / 2;
+    const int32_t boxY = (kOverlayHeight - boxH) / 2;
+
+    DrawShapeHalo(fb, boxX, boxY, boxW, boxH, 20.0f, false, kAbilityViolet, 20.0f, 185);
+    FillShapeAA(fb, boxX, boxY, boxW, boxH, 20.0f, false, Rgb(10, 12, 20), 244);
+    DrawShapeStroke(fb, boxX, boxY, boxW, boxH, 20.0f, false, kAbilityViolet, 2.2f, 240);
+
+    UiDrawTextCentered(fb, kFontMedium, boxX + 12, boxW - 24, boxY + 14, e.name, Rgb(232, 218, 255));
+
+    for (uint8_t i = 0; i < count; ++i) {
+        const uint16_t abIdx = kCatalogEntryAbilities[e.abilityOffset + i];
+        if (abIdx >= kCatalogAbilityCount) continue;
+        const Ps4Ability& ab = kCatalogAbilities[abIdx];
+        const int32_t col = i % cols;
+        const int32_t row = i / cols;
+        const int32_t ix = boxX + pad + col * (iconSize + gap);
+        const int32_t iy = boxY + pad + headerH + row * (iconSize + gap);
+
+        AssetImageView icon{};
+        if (ab.iconAssetId != kCatalogAssetNone && assets.GetImage(ab.iconAssetId, &icon)) {
+            BlitImageScaled(fb, kOverlayWidth, kOverlayHeight, icon, ix, iy, iconSize, iconSize);
+        } else {
+            DrawPortraitFallback(fb, ix, iy, iconSize, ab.name[0], 0xFF000000u | ab.colorRgb, false);
+        }
+    }
 }
 
 void OverlayUI::Render(uint32_t* framebuffer) {
@@ -1794,8 +2737,9 @@ void OverlayUI::Render(uint32_t* framebuffer) {
         return;
     }
 
-    // Lazily open /data/LegoToypad/assets.pak on first overlay render (never inside plugin_load).
+    // Lazily load assets.pak and settings.ini on first overlay render (never inside plugin_load).
     GetPs4Assets().EnsureLoaded();
+    GetPs4Settings().LoadOnce();
 
     scePthreadMutexLock(&m_mutex);
     const uint64_t nowUs = sceKernelGetProcessTime();
@@ -1812,11 +2756,22 @@ void OverlayUI::Render(uint32_t* framebuffer) {
     case Screen::Roster:
         RenderRosterScreen(framebuffer, nowUs);
         break;
-    case Screen::AllCharacters:
-        RenderAllCharsScreen(framebuffer, nowUs);
+    case Screen::PlusPicker:
+        RenderPlusPickerScreen(framebuffer, nowUs);
+        break;
+    case Screen::Settings:
+        RenderSettingsScreen(framebuffer);
         break;
     }
     RenderFooter(framebuffer, nowUs);
+
+    // Floating violet Abilities Peek card while holding R2
+    if (m_abilitiesPeekHeld) {
+        const int32_t peekIdx = ResolveAbilitiesPeekEntryIndex();
+        if (peekIdx >= 0) {
+            RenderAbilitiesPeekPanel(framebuffer, peekIdx);
+        }
+    }
     scePthreadMutexUnlock(&m_mutex);
 }
 

@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from generate_ps4_catalog import (  # noqa: E402
+    ASSET_ABILITY_ICON_BASE,
     ASSET_NONE,
     ASSET_PORTRAIT_BASE,
     ASSET_WORLD_LOGO_BASE,
@@ -39,49 +40,55 @@ PAD_CELL_SIZES = [
     ("right_lower_right.png", 160, 160, False),
 ]
 
-# Fixed UI asset IDs (0..63 reserved for UI/skins/wallpapers, 64..127 logos, 128.. portraits)
+# Fixed UI asset IDs (0..79 reserved for UI/skins/wallpapers, 80..127 logos, 128..511 portraits, 512.. abilities)
 ASSET_IDS = {
     "kAssetWallpaper0": 0,
     "kAssetWallpaper1": 1,
     "kAssetWallpaper2": 2,
     "kAssetWallpaper3": 3,
-    "kAssetWordmark": 4,
-    "kAssetByHarrysof": 5,
-    "kAssetWorldTile": 6,
-    "kAssetCharactersTile": 7,
-    "kAssetBtnLoad": 8,
-    "kAssetBtnMove": 9,
-    "kAssetBtnClear": 10,
-    "kAssetScrollBar": 11,
-    "kAssetSortDefault": 12,
-    "kAssetSortYear1": 13,
-    "kAssetSortYear2": 14,
-    "kAssetSortStarter": 15,
-    "kAssetSortUser": 16,
-    "kAssetSortAbilities": 17,
-    "kAssetSettingsText": 18,
-    # DualShock 4 controller icons (19..30)
-    "kAssetDs4Cross": 19,
-    "kAssetDs4Circle": 20,
-    "kAssetDs4Square": 21,
-    "kAssetDs4Triangle": 22,
-    "kAssetDs4L1": 23,
-    "kAssetDs4R1": 24,
-    "kAssetDs4L2": 25,
-    "kAssetDs4R2": 26,
-    "kAssetDs4Options": 27,
-    "kAssetDs4Share": 28,
-    "kAssetDs4L3": 29,
-    "kAssetDs4R3": 30,
-    # Pad skins (31..51: 3 skins x 7 pieces)
-    "kAssetPadDefaultBase": 31,  # 31..37
-    "kAssetPadOldBase": 38,      # 38..44
-    "kAssetPadPlainBase": 45,    # 45..51
+    "kAssetWallpaper4": 4,
+    "kAssetWallpaper5": 5,
+    "kAssetWallpaper6": 6,
+    "kAssetWallpaper7": 7,
+    "kAssetWordmark": 8,
+    "kAssetByHarrysof": 9,
+    "kAssetWorldTile": 10,
+    "kAssetCharactersTile": 11,
+    "kAssetSettingsTile": 12,
+    "kAssetAbilitiesTile": 13,
+    "kAssetBtnLoad": 14,
+    "kAssetBtnMove": 15,
+    "kAssetBtnClear": 16,
+    "kAssetScrollBar": 17,
+    "kAssetSortDefault": 18,
+    "kAssetSortYear1": 19,
+    "kAssetSortYear2": 20,
+    "kAssetSortStarter": 21,
+    "kAssetSortUser": 22,
+    "kAssetSortAbilities": 23,
+    "kAssetSettingsText": 24,
+    "kAssetCustomBinIcon": 25,
+    # DualShock 4 controller icons (26..37)
+    "kAssetDs4Cross": 26,
+    "kAssetDs4Circle": 27,
+    "kAssetDs4Square": 28,
+    "kAssetDs4Triangle": 29,
+    "kAssetDs4L1": 30,
+    "kAssetDs4R1": 31,
+    "kAssetDs4L2": 32,
+    "kAssetDs4R2": 33,
+    "kAssetDs4Options": 34,
+    "kAssetDs4Share": 35,
+    "kAssetDs4L3": 36,
+    "kAssetDs4R3": 37,
+    # Pad skins (38..58: 3 skins x 7 pieces)
+    "kAssetPadDefaultBase": 38,  # 38..44
+    "kAssetPadOldBase": 45,      # 45..51
+    "kAssetPadPlainBase": 52,    # 52..58
 }
 
 
 def qoi_encode_image(img: Image.Image) -> bytes:
-    """Encode a PIL RGBA image using standard QOI opcodes (decoded directly to 0xAARRGGBB on PS4)."""
     rgba = img.convert("RGBA")
     raw = rgba.tobytes()
     total = len(raw) // 4
@@ -191,7 +198,6 @@ def make_rounded_mask(w: int, h: int, radius: int, is_ellipse: bool = False) -> 
 def apply_alpha_mask(img: Image.Image, mask: Image.Image) -> Image.Image:
     rgba = img.convert("RGBA")
     r, g, b, a = rgba.split()
-    # Multiply existing alpha by mask
     a_bytes = a.tobytes()
     m_bytes = mask.tobytes()
     out_a = bytes((a_bytes[i] * m_bytes[i]) // 255 for i in range(len(a_bytes)))
@@ -201,7 +207,6 @@ def apply_alpha_mask(img: Image.Image, mask: Image.Image) -> Image.Image:
 
 def build_wallpaper(path: Path) -> Image.Image:
     im = cover_fit(Image.open(path), 1280, 720)
-    # Apply exact Windows legibility scrim: RGBA(8, 10, 16, 40)
     scrim = Image.new("RGBA", (1280, 720), (8, 10, 16, 40))
     return Image.alpha_composite(im, scrim)
 
@@ -217,7 +222,6 @@ def build_world_logo(path: Path, world_name: str) -> Image.Image:
     bbox = src.getbbox()
     if bbox:
         src = src.crop(bbox)
-    # Match Windows slight boost for narrow/tall logos
     grow = 1.0
     low = world_name.lower()
     if "ghostbusters" in low or "scooby" in low:
@@ -230,15 +234,12 @@ def build_world_logo(path: Path, world_name: str) -> Image.Image:
 
 
 def build_circular_portrait(path: Path, ring_rgb: int, diameter: int = 112) -> Image.Image:
-    """Replicate Windows RenderPortrait: opaque-bounds crop, 4x AA circle clip, top gloss, colored ring."""
     src = Image.open(path).convert("RGBA")
     bbox = src.getbbox()
     if bbox:
         src = src.crop(bbox)
 
     canvas = Image.new("RGBA", (diameter, diameter), (0, 0, 0, 0))
-
-    # Subtle dark sphere backdrop so transparent portrait fringes look clean
     bg = Image.new("RGBA", (diameter, diameter), (24, 30, 44, 210))
     circle_mask = make_rounded_mask(diameter, diameter, 0, is_ellipse=True)
     bg = apply_alpha_mask(bg, circle_mask)
@@ -253,7 +254,6 @@ def build_circular_portrait(path: Path, ring_rgb: int, diameter: int = 112) -> I
     layer = apply_alpha_mask(layer, circle_mask)
     canvas = Image.alpha_composite(canvas, layer)
 
-    # Subtle upper-left sphere gloss (matching Windows DrawTopGloss)
     ss = 4
     gloss = Image.new("RGBA", (diameter * ss, diameter * ss), (0, 0, 0, 0))
     gdraw = ImageDraw.Draw(gloss)
@@ -266,7 +266,6 @@ def build_circular_portrait(path: Path, ring_rgb: int, diameter: int = 112) -> I
     gloss = apply_alpha_mask(gloss, circle_mask)
     canvas = Image.alpha_composite(canvas, gloss)
 
-    # Crisp 4x supersampled colored ring + subtle dark inner rim
     ring_img = Image.new("RGBA", (diameter * ss, diameter * ss), (0, 0, 0, 0))
     rdraw = ImageDraw.Draw(ring_img)
     rr = (ring_rgb >> 16) & 0xFF
@@ -282,8 +281,15 @@ def build_circular_portrait(path: Path, ring_rgb: int, diameter: int = 112) -> I
     return canvas
 
 
+def build_ability_icon(path: Path, box_size: int = 80) -> Image.Image:
+    src = Image.open(path).convert("RGBA")
+    bbox = src.getbbox()
+    if bbox:
+        src = src.crop(bbox)
+    return contain_fit(src, box_size, box_size)
+
+
 def bake_font(font_path: Path, pixel_size: int):
-    """Rasterize ASCII 0x20..0x7E into compact 8-bit alpha glyph metrics + bitmap blob."""
     font = ImageFont.truetype(str(font_path), pixel_size)
     ascent, descent = font.getmetrics()
     line_height = ascent + descent
@@ -293,7 +299,7 @@ def bake_font(font_path: Path, pixel_size: int):
     for code in range(0x20, 0x7F):
         ch = chr(code)
         adv = max(1, int(round(font.getlength(ch))))
-        bbox = font.getbbox(ch, anchor="ls")  # baseline-relative
+        bbox = font.getbbox(ch, anchor="ls")
         if bbox is None:
             glyphs.append((0, 0, 0, 0, adv, 0))
             continue
@@ -311,7 +317,6 @@ def bake_font(font_path: Path, pixel_size: int):
         cropped = img.crop((pad, pad, pad + gw, pad + gh))
         bmp_off = len(bitmap_blob)
         bitmap_blob.extend(cropped.tobytes())
-        # offY is relative to top of line (ascent + y0)
         glyphs.append((x0, ascent + y0, gw, gh, adv, bmp_off))
 
     return {
@@ -339,14 +344,15 @@ def main():
     out_pak.parent.mkdir(parents=True, exist_ok=True)
     out_header.parent.mkdir(parents=True, exist_ok=True)
 
-    franchises, entries, _ = discover_catalog(root)
+    franchises, entries, _veh_groups, abilities, _ab_flat, _blob = discover_catalog(root)
 
     max_id = max(
         max(ASSET_IDS.values()) + 7,
         ASSET_WORLD_LOGO_BASE + len(franchises),
         ASSET_PORTRAIT_BASE + len(entries),
+        ASSET_ABILITY_ICON_BASE + len(abilities),
     )
-    images = [None] * max_id  # list of (w, h, codec, bytes)
+    images = [None] * max_id
 
     def put_image(asset_id: int, img: Image.Image):
         if img is None:
@@ -354,14 +360,18 @@ def main():
         qoi = qoi_encode_image(img)
         images[asset_id] = (img.width, img.height, CODEC_QOI_ARGB, qoi)
 
-    # 1. Wallpapers (default + 3 curated alternatives for Step 2 settings)
-    wp_files = [
+    # 1. Wallpapers (8 curated wallpapers)
+    wp_candidates = [
         assets_dir / "Wallpapers" / "Background.jpg",
         assets_dir / "Wallpapers" / "Background_2.jpeg",
         assets_dir / "Wallpapers" / "Background_3.jpg",
         assets_dir / "Wallpapers" / "Background_4.jpg",
+        assets_dir / "Wallpapers" / "Background_5.jpg",
+        assets_dir / "Wallpapers" / "Background_6.jpg",
+        assets_dir / "Wallpapers" / "Background_7.jpg",
+        assets_dir / "Wallpapers" / "Background_8.jpg",
     ]
-    for i, wp in enumerate(wp_files):
+    for i, wp in enumerate(wp_candidates):
         if wp.is_file():
             put_image(ASSET_IDS[f"kAssetWallpaper{i}"], build_wallpaper(wp))
 
@@ -386,17 +396,32 @@ def main():
         if p.is_file():
             put_image(ASSET_IDS[key], contain_fit(Image.open(p), 170, 56))
 
+    if (assets_dir / "custombins" / "custom_bin.png").is_file():
+        put_image(ASSET_IDS["kAssetCustomBinIcon"],
+                  contain_fit(Image.open(assets_dir / "custombins" / "custom_bin.png"), 84, 72))
+
     # 3. Tiles & Buttons
     if (assets_dir / "Tiles" / "world_tile.png").is_file():
         wt = cover_fit(Image.open(assets_dir / "Tiles" / "world_tile.png"), 264, 116)
         wt = apply_alpha_mask(wt, make_rounded_mask(264, 116, radius=14))
         put_image(ASSET_IDS["kAssetWorldTile"], wt)
 
+    if (assets_dir / "Tiles" / "Abilities.png").is_file():
+        at = cover_fit(Image.open(assets_dir / "Tiles" / "Abilities.png"), 354, 110)
+        at = apply_alpha_mask(at, make_rounded_mask(354, 110, radius=14))
+        put_image(ASSET_IDS["kAssetAbilitiesTile"], at)
+
     if (assets_dir / "Tiles" / "characters_tile.png").is_file():
         ct = Image.open(assets_dir / "Tiles" / "characters_tile.png").convert("RGBA").resize(
             (1136, 512), Image.Resampling.LANCZOS)
         ct = apply_alpha_mask(ct, make_rounded_mask(1136, 512, radius=18))
         put_image(ASSET_IDS["kAssetCharactersTile"], ct)
+
+    if (assets_dir / "Tiles" / "Settings_tile.png").is_file():
+        st = Image.open(assets_dir / "Tiles" / "Settings_tile.png").convert("RGBA").resize(
+            (1136, 512), Image.Resampling.LANCZOS)
+        st = apply_alpha_mask(st, make_rounded_mask(1136, 512, radius=18))
+        put_image(ASSET_IDS["kAssetSettingsTile"], st)
 
     for key, fname in (("kAssetBtnLoad", "load.png"), ("kAssetBtnMove", "move.png"), ("kAssetBtnClear", "clear.png")):
         p = assets_dir / "Buttons" / fname
@@ -458,7 +483,12 @@ def main():
         if e["portrait_asset_id"] != ASSET_NONE and e["portrait_path"]:
             put_image(e["portrait_asset_id"], build_circular_portrait(e["portrait_path"], e["color"], diameter=112))
 
-    # 8. Smooth Anti-Aliased Fonts (16px, 20px, 26px)
+    # 8. Ability Icons (~101)
+    for ab in abilities:
+        if ab["icon_asset_id"] != ASSET_NONE and ab["icon_path"]:
+            put_image(ab["icon_asset_id"], build_ability_icon(ab["icon_path"], box_size=80))
+
+    # 9. Smooth Anti-Aliased Fonts (16px, 20px, 26px)
     font_path = assets_dir / "Fonts" / "sfpro.ttf"
     if not font_path.is_file():
         raise SystemExit(f"Missing font: {font_path}")
@@ -486,7 +516,6 @@ def main():
             off = payload_cursor
             payload_bytes.extend(data)
             payload_cursor += len(data)
-            # 4-byte alignment
             pad = (-payload_cursor) & 3
             if pad:
                 payload_bytes.extend(b"\x00" * pad)
@@ -536,7 +565,6 @@ def main():
     pak_blob = bytes(header_bytes + image_toc_bytes + font_toc_bytes + payload_bytes)
     out_pak.write_bytes(pak_blob)
 
-    # Emit ps4_asset_ids.h
     h_lines = [
         "#pragma once",
         "",
@@ -546,10 +574,11 @@ def main():
         "",
         f"constexpr uint32_t kAssetsPakMagic   = 0x{PAK_MAGIC:08X}u;",
         f"constexpr uint32_t kAssetsPakVersion = {PAK_VERSION}u;",
-        "constexpr uint16_t kAssetWallpaperCount = 4u;",
-        "constexpr uint16_t kAssetPadSkinCount   = 3u;",
-        f"constexpr uint16_t kAssetWorldLogoBase  = {ASSET_WORLD_LOGO_BASE}u;",
-        f"constexpr uint16_t kAssetPortraitBase   = {ASSET_PORTRAIT_BASE}u;",
+        "constexpr uint16_t kAssetWallpaperCount    = 8u;",
+        "constexpr uint16_t kAssetPadSkinCount      = 3u;",
+        f"constexpr uint16_t kAssetWorldLogoBase     = {ASSET_WORLD_LOGO_BASE}u;",
+        f"constexpr uint16_t kAssetPortraitBase      = {ASSET_PORTRAIT_BASE}u;",
+        f"constexpr uint16_t kAssetAbilityIconBase   = {ASSET_ABILITY_ICON_BASE}u;",
         "",
     ]
     for name, aid in ASSET_IDS.items():
@@ -568,7 +597,7 @@ def main():
         out_header.write_text(header_text, encoding="utf-8")
 
     print(
-        f"Packed {out_pak}: {packed_images} images + {len(fonts)} smooth fonts = "
+        f"Packed {out_pak}: {packed_images} images (max_id={len(images)}) + {len(fonts)} smooth fonts = "
         f"{len(pak_blob) / (1024 * 1024):.2f} MB ({len(pak_blob)} bytes)"
     )
 

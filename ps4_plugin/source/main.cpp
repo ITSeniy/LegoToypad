@@ -23,7 +23,7 @@ extern "C" {
 attr_public const char* g_pluginName = "legotoypad_ps4";
 attr_public const char* g_pluginDesc = "LEGO Dimensions virtual Toypad + native DS4 overlay";
 attr_public const char* g_pluginAuth = "LegoToypad";
-attr_public uint32_t    g_pluginVersion = 0x00000300; // 3.00
+attr_public uint32_t    g_pluginVersion = 0x00000310; // 3.10
 
 } // extern "C"
 
@@ -60,7 +60,7 @@ int32_t attr_public plugin_load(int32_t argc, const char* argv[]) {
 
     LogInit();
     LogPrintf("========================================\n");
-    LogPrintf("%s v0x%08x (Stage 3 UI Parity, build 10) loading...\n", g_pluginName, g_pluginVersion);
+    LogPrintf("%s v0x%08x (Stage 3 Full Parity, build 11) loading...\n", g_pluginName, g_pluginVersion);
 
     LogPrintf("Step 1: Initializing Toypad + Overlay UI...\n");
     LegoToypadPS4::GetToypad().Init();

@@ -108,7 +108,7 @@ private:
         uint8_t*      bitmap = nullptr;
     };
 
-    static constexpr uint32_t kMaxImages = 640;
+    static constexpr uint32_t kMaxImages = 768;
     static constexpr uint32_t kMaxFonts = 4;
     static constexpr uint32_t kSmallSlotCount = 48;
     static constexpr size_t   kSmallSlotBytes = 64u * 1024u;   // up to 128x128 ARGB
