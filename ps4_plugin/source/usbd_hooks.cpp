@@ -186,6 +186,10 @@ TransferRing      g_completedOut;
 TransferRing      g_cancelledTx;
 bool              g_mutexesReady = false;
 volatile bool     g_usbdHooksInstalled = false;
+volatile bool     g_virtualDeviceReady = false;
+bool              g_loggedFirstList = false;
+bool              g_loggedFirstOutTx = false;
+bool              g_loggedFirstInTx = false;
 
 // Background watcher thread that waits for the game to load libSceUsbd.sprx
 // without touching libSceSysmodule.sprx.
@@ -277,6 +281,21 @@ void WriteAbsJump64(uint8_t* dst, uint64_t targetAddr) {
     memcpy(dst + 6, &targetAddr, sizeof(targetAddr));
 }
 
+void WriteAbsCall64(uint8_t* dst, uint64_t targetAddr) {
+    // FF 15 02 00 00 00  call qword ptr [rip + 2]
+    // EB 08              jmp  short +8 (skips 8-byte targetAddr)
+    // <8-byte targetAddr>
+    dst[0] = 0xFF;
+    dst[1] = 0x15;
+    dst[2] = 0x02;
+    dst[3] = 0x00;
+    dst[4] = 0x00;
+    dst[5] = 0x00;
+    dst[6] = 0xEB;
+    dst[7] = 0x08;
+    memcpy(dst + 8, &targetAddr, sizeof(targetAddr));
+}
+
 void FormatFirstBytes(const void* addr, char out[64]) {
     const auto* b = static_cast<const uint8_t*>(addr);
     snprintf(out, 64,
@@ -298,8 +317,7 @@ bool InstallSafeHook(SafeHook* slot, void* targetFn) {
 
     const auto* code = static_cast<const uint8_t*>(targetFn);
 
-    // Special case: if the function starts with a 5-byte relative jmp (0xE9),
-    // its original target is directly reachable without copying any prologue.
+    // Special case: function is a 5-byte relative tail-jump (0xE9 rel32).
     if (canRel32 && code[0] == 0xE9) {
         int32_t origDisp = 0;
         memcpy(&origDisp, code + 1, sizeof(origDisp));
@@ -322,7 +340,15 @@ bool InstallSafeHook(SafeHook* slot, void* targetFn) {
         return true;
     }
 
+    // Build relocated stub in a local buffer first; relocate E8 (call rel32)
+    // and E9 (jmp rel32) cleanly into 64-bit absolute forms so Sony's
+    // libSceUsbd wrappers (push rbp; mov rbp, rsp; call libusb_xxx) hook safely.
+    uint8_t stubBuf[128];
+    size_t stubLen = 0;
     size_t copied = 0;
+    bool endedWithUncondJmp = false;
+    bool relocatedBranch = false;
+
     while (copied < minPatch) {
         Hde64State hs{};
         const unsigned int len = hde64_disasm(code + copied, &hs);
@@ -335,33 +361,88 @@ bool InstallSafeHook(SafeHook* slot, void* targetFn) {
         const bool isRipRel = ((hs.flags & kHdeModrm) != 0) && (hs.modrm_mod == 0) && (hs.modrm_rm == 5);
         const bool isRelBranch = (hs.flags & kHdeRelative) != 0;
         const bool isRetOrInt3 = (hs.opcode == 0xC3 || hs.opcode == 0xC2 || hs.opcode == 0xCC);
-        if (isRipRel || isRelBranch || isRetOrInt3) {
+
+        if (isRipRel || isRetOrInt3) {
             char hex[64];
             FormatFirstBytes(targetFn, hex);
-            LogPrintf("  SKIP %-34s @ %p: unsafe insn at +%zu (rip=%d rel=%d ret=%d) [%s]\n",
-                      slot->name, targetFn, copied, isRipRel ? 1 : 0, isRelBranch ? 1 : 0,
-                      isRetOrInt3 ? 1 : 0, hex);
+            LogPrintf("  SKIP %-34s @ %p: unsafe insn at +%zu (rip=%d ret=%d) [%s]\n",
+                      slot->name, targetFn, copied, isRipRel ? 1 : 0, isRetOrInt3 ? 1 : 0, hex);
             return false;
         }
+
+        if (isRelBranch) {
+            if (hs.opcode == 0xE8 && len == 5u) {
+                // Relocate call rel32 -> 16-byte register-clean absolute call.
+                int32_t disp = 0;
+                memcpy(&disp, code + copied + 1, sizeof(disp));
+                const uint64_t callTarget =
+                    static_cast<uint64_t>(static_cast<int64_t>(targetAddr + copied + 5u) + disp);
+                if (stubLen + 16u + 14u > sizeof(stubBuf)) {
+                    return false;
+                }
+                WriteAbsCall64(stubBuf + stubLen, callTarget);
+                stubLen += 16u;
+                relocatedBranch = true;
+            } else if (hs.opcode == 0xE9 && len == 5u) {
+                // Relocate jmp rel32 -> 14-byte absolute jump (ends stub).
+                int32_t disp = 0;
+                memcpy(&disp, code + copied + 1, sizeof(disp));
+                const uint64_t jmpTarget =
+                    static_cast<uint64_t>(static_cast<int64_t>(targetAddr + copied + 5u) + disp);
+                if (stubLen + 14u > sizeof(stubBuf)) {
+                    return false;
+                }
+                WriteAbsJump64(stubBuf + stubLen, jmpTarget);
+                stubLen += 14u;
+                endedWithUncondJmp = true;
+                relocatedBranch = true;
+            } else {
+                char hex[64];
+                FormatFirstBytes(targetFn, hex);
+                LogPrintf("  SKIP %-34s @ %p: unsupported rel branch op=0x%02X at +%zu [%s]\n",
+                          slot->name, targetFn, hs.opcode, copied, hex);
+                return false;
+            }
+        } else {
+            if (stubLen + len + 14u > sizeof(stubBuf)) {
+                return false;
+            }
+            memcpy(stubBuf + stubLen, code + copied, len);
+            stubLen += len;
+        }
+
         copied += len;
         if (copied > sizeof(slot->origBytes)) {
             LogPrintf("  SKIP %-34s @ %p: prologue too wide (%zu)\n", slot->name, targetFn, copied);
             return false;
         }
+        if (endedWithUncondJmp) {
+            break;
+        }
     }
 
-    const size_t stubBytes = copied + 14u;
+    if (copied < minPatch) {
+        char hex[64];
+        FormatFirstBytes(targetFn, hex);
+        LogPrintf("  SKIP %-34s @ %p: function shorter than %zuB [%s]\n",
+                  slot->name, targetFn, minPatch, hex);
+        return false;
+    }
+
+    if (!endedWithUncondJmp) {
+        WriteAbsJump64(stubBuf + stubLen, targetAddr + copied);
+        stubLen += 14u;
+    }
+
     const size_t alignedUsed = (g_stubPoolUsed + 15u) & ~static_cast<size_t>(15u);
-    if (alignedUsed + stubBytes > kStubPoolSize) {
+    if (alignedUsed + stubLen > kStubPoolSize) {
         LogPrintf("  SKIP %-34s: stub pool full\n", slot->name);
         return false;
     }
 
     uint8_t* stub = g_stubPool + alignedUsed;
-    g_stubPoolUsed = alignedUsed + stubBytes;
-
-    memcpy(stub, code, copied);
-    WriteAbsJump64(stub + copied, targetAddr + copied);
+    g_stubPoolUsed = alignedUsed + stubLen;
+    memcpy(stub, stubBuf, stubLen);
 
     slot->target = targetFn;
     slot->copiedLen = copied;
@@ -384,8 +465,9 @@ bool InstallSafeHook(SafeHook* slot, void* targetFn) {
     }
 
     slot->active = true;
-    LogPrintf("  Hooked %-34s @ %p (%s, %zuB)\n",
-              slot->name, targetFn, canRel32 ? "rel32" : "abs64", copied);
+    LogPrintf("  Hooked %-34s @ %p (%s, %zuB%s)\n",
+              slot->name, targetFn, canRel32 ? "rel32" : "abs64", copied,
+              relocatedBranch ? ", reloc" : "");
     return true;
 }
 
@@ -503,6 +585,11 @@ int64_t sceUsbdGetDeviceList_hook(SceUsbdDevice*** list) {
         realCount = 0;
     }
 
+    if (!g_virtualDeviceReady) {
+        *list = realList;
+        return realCount;
+    }
+
     bool realToypadFound = false;
     if (realList && origGetDesc) {
         for (int64_t i = 0; i < realCount; ++i) {
@@ -545,6 +632,12 @@ int64_t sceUsbdGetDeviceList_hook(SceUsbdDevice*** list) {
         }
     }
     scePthreadMutexUnlock(&g_listMutex);
+
+    if (!g_loggedFirstList) {
+        g_loggedFirstList = true;
+        LogPrintf("sceUsbdGetDeviceList: injecting virtual Toypad (realCount=%lld)\n",
+                  static_cast<long long>(realCount));
+    }
 
     *list = wrapped;
     return static_cast<int64_t>(totalCount);
@@ -893,6 +986,11 @@ int32_t sceUsbdInterruptTransfer_hook(SceUsbdDeviceHandle* devHandle, uint8_t en
 int32_t sceUsbdSubmitTransfer_hook(SceUsbdTransfer* transfer) {
     if (transfer && IsVirtualHandle(transfer->dev_handle)) {
         if (transfer->endpoint == 0x01) {
+            if (!g_loggedFirstOutTx) {
+                g_loggedFirstOutTx = true;
+                LogPrintf("First virtual OUT transfer (len=%d, flags=0x%02X)\n",
+                          transfer->length, transfer->flags);
+            }
             if (transfer->buffer && transfer->length > 0) {
                 GetToypad().ProcessCommand(transfer->buffer, static_cast<size_t>(transfer->length));
             }
@@ -906,6 +1004,11 @@ int32_t sceUsbdSubmitTransfer_hook(SceUsbdTransfer* transfer) {
             return SCE_USBD_OK;
         }
         if (transfer->endpoint == 0x81) {
+            if (!g_loggedFirstInTx) {
+                g_loggedFirstInTx = true;
+                LogPrintf("First virtual IN transfer (len=%d, flags=0x%02X, timeout=%u)\n",
+                          transfer->length, transfer->flags, transfer->timeout);
+            }
             scePthreadMutexLock(&g_transferMutex);
             const bool pushed = g_pendingIn.Push(transfer);
             scePthreadMutexUnlock(&g_transferMutex);
@@ -1054,8 +1157,11 @@ bool HookUsbdModule(int32_t usbdHandle) {
 
     LogPrintf("Installed %d / %d libSceUsbd hooks\n", hookedCount, kHookCount);
     g_usbdHooksInstalled = g_hooks[kHook_sceUsbdGetDeviceList].active &&
+                           g_hooks[kHook_sceUsbdFreeDeviceList].active &&
+                           g_hooks[kHook_sceUsbdGetDeviceDescriptor].active &&
                            g_hooks[kHook_sceUsbdOpen].active &&
                            (g_hooks[kHook_sceUsbdSubmitTransfer].active || g_hooks[kHook_sceUsbdInterruptTransfer].active);
+    g_virtualDeviceReady = g_usbdHooksInstalled;
     if (g_usbdHooksInstalled) {
         NotifyUser("LegoToypad PS4: USB hooked (%d/%d)", hookedCount, kHookCount);
     } else {
@@ -1114,6 +1220,7 @@ bool InstallUsbdHooks() {
 }
 
 void RemoveUsbdHooks() {
+    g_virtualDeviceReady = false;
     g_watcherRunning = false;
     if (g_watcherStarted) {
         scePthreadJoin(g_watcherThread, nullptr);
