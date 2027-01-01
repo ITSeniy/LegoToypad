@@ -884,4 +884,14 @@ void DimensionsToypad::GetLedSnapshot(LedPadState outStates[3], uint8_t* outSeri
     scePthreadMutexUnlock(&m_mutex);
 }
 
+void DimensionsToypad::GetSlotSnapshot(SlotSnapshot outSlots[kMaxSlots]) {
+    scePthreadMutexLock(&m_mutex);
+    for (size_t i = 0; i < kMaxSlots; ++i) {
+        outSlots[i].occupied = (m_figures[i].index != 255);
+        outSlots[i].pad = m_figures[i].pad;
+        outSlots[i].figureId = m_figures[i].id;
+    }
+    scePthreadMutexUnlock(&m_mutex);
+}
+
 } // namespace LegoToypadPS4

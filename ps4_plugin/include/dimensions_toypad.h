@@ -22,6 +22,12 @@ struct LedPadState {
     uint8_t onTicks = 0, offTicks = 0, count = 0, speedTicks = 0;
 };
 
+struct SlotSnapshot {
+    bool     occupied = false;
+    uint8_t  pad = 255;
+    uint32_t figureId = 0;
+};
+
 struct DimensionsFigure {
     uint8_t  data[kTagSize]{};
     char     savePath[kMaxPathLen]{};
@@ -74,8 +80,9 @@ public:
     void TempRemoveFigure(uint8_t slot);
     void CancelRemoveFigure(uint8_t slot);
 
-    // LED mirror snapshot for GET_LED protocol v2.
+    // LED mirror snapshot for GET_LED protocol v2 and native PS4 overlay.
     void GetLedSnapshot(LedPadState outStates[3], uint8_t* outSerial);
+    void GetSlotSnapshot(SlotSnapshot outSlots[kMaxSlots]);
 
 private:
     static uint8_t GenerateChecksum(const uint8_t* data, size_t numBytes);

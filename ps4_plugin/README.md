@@ -1,20 +1,19 @@
-# LegoToypad PS4 (GoldHEN Plugin)
+# LegoToypad PS4 (GoldHEN Plugin + Native DualShock 4 Overlay)
 
-GoldHEN `.prx` plugin that emulates the **LEGO Dimensions USB Toy Pad (`0x0E6F:0x0241`)** directly inside *LEGO Dimensions* on a jailbroken PS4 by hooking `libSceUsbd.sprx`, and exposes the standard LegoToypad TCP listener on port **9191**.
-
-Works with the Windows **LegoToypad** companion app (including its built-in phone Web Remote and live LED mirroring).
+GoldHEN `.prx` plugin that emulates the **LEGO Dimensions USB Toy Pad (`0x0E6F:0x0241`)** directly inside *LEGO Dimensions* on a jailbroken PS4 — with a **built-in native DualShock 4 overlay** containing all 30 franchises and 315 characters/vehicles (no PC required!), plus the standard LegoToypad TCP listener on port **9191** for optional PC/phone control.
 
 ---
 
 ## Установка на PS4 (GoldHEN 2.4b+)
 
-1. Убедитесь, что в настройках GoldHEN на PS4 включён загрузчик плагинов:
-   **GoldHEN → Plugin Settings → Enable Plugins Loader** (включено).
-2. Подключитесь к PS4 по FTP и скопируйте файл `legotoypad_ps4.prx` в папку:
+1. Включите загрузчик плагинов в настройках GoldHEN:
+   **GoldHEN → Plugin Settings → Enable Plugins Loader**.
+2. Скопируйте один файл `legotoypad_ps4.prx` по FTP в:
    ```text
    /data/GoldHEN/plugins/legotoypad_ps4.prx
    ```
-3. Откройте `/data/GoldHEN/plugins.ini` и добавьте секцию для вашей версии *LEGO Dimensions*:
+   *(Все 315 фигурок и машин уже вшиты внутрь `.prx` — никаких дополнительных файлов копировать не нужно!)*
+3. Добавьте в `/data/GoldHEN/plugins.ini`:
    - **Европейская версия (EU — `CUSA01176`):**
      ```ini
      [CUSA01176]
@@ -25,51 +24,42 @@ Works with the Windows **LegoToypad** companion app (including its built-in phon
      [CUSA00935]
      /data/GoldHEN/plugins/legotoypad_ps4.prx
      ```
-4. Узнайте локальный IP-адрес PS4:
-   **Настройки → Сеть → Просмотреть статус соединения → IP-адрес** (например, `192.168.1.42`).
-5. Запустите *LEGO Dimensions* на PS4. При успешной загрузке плагина появится системное уведомление:
-   `LegoToypad PS4 ready (TCP :9191)`.
+4. Запустите *LEGO Dimensions*. Появятся уведомления:
+   - `LegoToypad PS4: USB hooked (39/39)`
+   - `LegoToypad Overlay ready: press L3 + R3`
+   - `LegoToypad PS4 ready (TCP :9191)`
 
 ---
 
-## Настройка `LegoToypad.exe` на ПК
+## Управление нативным оверлеем (DualShock 4)
 
-1. Запустите обновлённый `LegoToypad.exe` один раз, чтобы создался `LegoToypad.ini` (или откройте уже существующий).
-2. В секции `[Listener]` укажите IP-адрес вашей PS4:
+- **Открыть / закрыть оверлей:** нажмите одновременно **`L3 + R3`** (оба стика).
+  Пока оверлей открыт, ввод контроллера перехватывается и не уходит в игру.
+- **На экране Toy Pad (7 слотов + живая подсветка LED):**
+  - `Крестовина / Левый стик` — выбор слота (3 / 1 / 3)
+  - **`Крестик (X)`** — выбрать и поставить персонажа / транспорт на слот
+  - **`Квадрат (□)`** — перенести фигурку на другой слот (поддержка головоломок с кейстоунами!)
+  - **`Треугольник (△)`** — убрать фигурку со слота
+  - **`R1`** — быстрый список всех персонажей по алфавиту
+  - **`OPTIONS`** — переключить автозакрытие оверлея после установки фигурки (`AUTO-CLOSE: ON/OFF`)
+  - **`Круг (O)`** или **`L3 + R3`** — вернуться в игру
+
+---
+
+## Опционально: управление с ПК (`LegoToypad.exe`) или телефона
+
+TCP-слушатель на порту `9191` работает параллельно с оверлеем. Если хотите управлять с ПК или телефона:
+1. В `LegoToypad.ini` на ПК укажите IP-адрес PS4:
    ```ini
    [Listener]
-   Host=192.168.1.42
+   Host=192.168.x.x
    Port=9191
    ```
-3. Перезапустите `LegoToypad.exe` — теперь все действия (`Load`, `Move`, `Clear`, зеркалирование LED и управление с телефона через Web Remote) будут отправляться прямо на PS4.
-
-> Чтобы снова играть на локальном ПК-эмуляторе (Cemu / RPCS3 / shadPS4 / Xenia), верните `Host=127.0.0.1`.
+2. Все действия синхронизируются с нативным оверлеем в реальном времени.
 
 ---
 
-## Сохранение тегов транспорта и диагностика
+## Сохранение транспорта и диагностика
 
-- **Сохранение апгрейдов транспорта:** когда игра записывает изменения в тег (команда `0xD3`), плагин сохраняет файл на диск PS4 в `/data/LegoToypad/tags/`.
-- **Лог отладки:** при каждом запуске игры плагин пишет подробный лог в:
-  ```text
-  /data/LegoToypad/debug.log
-  ```
-  Если игра не видит Toy Pad или возникают ошибки — скачайте этот файл по FTP, по нему сразу видно, какие функции `libSceUsbd` были перехвачены и какие команды отправила игра.
-- **Смена порта (опционально):** при желании можно создать `/data/LegoToypad/config.ini` со строкой `Port=9191`.
-
----
-
-## Сборка из исходников
-
-Сборка автоматизирована в [`.github/workflows/build.yml`](../.github/workflows/build.yml) (job `build_ps4_plugin`, артефакт `legotoypad_ps4`).
-
-Локально на Linux / WSL (с установленными `clang`, `lld`, `llvm`, OpenOrbis PS4 Toolchain и GoldHEN Plugins SDK):
-
-```bash
-export OO_PS4_TOOLCHAIN=/path/to/OpenOrbis-PS4-Toolchain
-export GOLDHEN_SDK=/path/to/GoldHEN_Plugins_SDK
-make -C "$GOLDHEN_SDK"
-make -C ps4_plugin
-```
-
-Готовый файл: `ps4_plugin/bin/legotoypad_ps4.prx`.
+- **Апгрейды транспорта** автоматически сохраняются в `/data/LegoToypad/tags/`.
+- **Лог отладки:** `/data/LegoToypad/debug.log`.

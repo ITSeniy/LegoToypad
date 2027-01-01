@@ -2,4 +2,5 @@
 *.user
 /ps4_plugin/build/
 /ps4_plugin/bin/
+/ps4_plugin/generated/
 /_deps/
