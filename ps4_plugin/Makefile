@@ -1,5 +1,5 @@
 # GoldHEN PRX Plugin Makefile for LegoToypad PS4
-# Requires OO_PS4_TOOLCHAIN (OpenOrbis PS4 Toolchain), GOLDHEN_SDK (GoldHEN_Plugins_SDK), and python3.
+# Requires OO_PS4_TOOLCHAIN (OpenOrbis PS4 Toolchain), GOLDHEN_SDK (GoldHEN_Plugins_SDK), and python3 + Pillow.
 
 OUTPUT_PRX   := legotoypad_ps4
 BUILD_DIR    := build
@@ -8,6 +8,7 @@ GEN_DIR      := generated
 TARGET_ELF   := $(BIN_DIR)/$(OUTPUT_PRX).elf
 TARGET_OELF  := $(BIN_DIR)/$(OUTPUT_PRX).oelf
 TARGET_PRX   := $(BIN_DIR)/$(OUTPUT_PRX).prx
+ASSETS_PAK   := $(BIN_DIR)/assets.pak
 
 TOOLCHAIN    := $(OO_PS4_TOOLCHAIN)
 GH_SDK       := $(GOLDHEN_SDK)
@@ -31,6 +32,7 @@ LDFLAGS      := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x -e _init --eh-fr
 CPPFILES     := $(wildcard $(PROJDIR)/*.cpp)
 GEN_CPP      := $(GEN_DIR)/ps4_catalog.cpp
 GEN_H        := $(GEN_DIR)/ps4_catalog.h
+GEN_ASSET_H  := $(GEN_DIR)/ps4_asset_ids.h
 OBJS         := $(patsubst $(PROJDIR)/%.cpp, $(BUILD_DIR)/%.o, $(CPPFILES)) $(BUILD_DIR)/ps4_catalog.o
 
 UNAME_S      := $(shell uname -s)
@@ -46,14 +48,19 @@ else
     CDIR     := linux
 endif
 
-.PHONY: all clean catalog
+.PHONY: all clean catalog assets
 
-all: catalog $(TARGET_PRX)
+all: catalog assets $(TARGET_PRX)
 
 catalog: $(GEN_H) $(GEN_CPP)
 
+assets: $(ASSETS_PAK) $(GEN_ASSET_H)
+
 $(GEN_H) $(GEN_CPP): generate_ps4_catalog.py
 	$(PYTHON) generate_ps4_catalog.py --root .. --out $(GEN_DIR)
+
+$(ASSETS_PAK) $(GEN_ASSET_H): generate_ps4_assets.py generate_ps4_catalog.py | $(BIN_DIR)
+	$(PYTHON) generate_ps4_assets.py --root .. --out-pak $(ASSETS_PAK) --out-header $(GEN_ASSET_H)
 
 $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)
@@ -61,7 +68,7 @@ $(BUILD_DIR):
 $(BIN_DIR):
 	@mkdir -p $(BIN_DIR)
 
-$(BUILD_DIR)/%.o: $(PROJDIR)/%.cpp $(GEN_H) | $(BUILD_DIR)
+$(BUILD_DIR)/%.o: $(PROJDIR)/%.cpp $(GEN_H) $(GEN_ASSET_H) | $(BUILD_DIR)
 	$(CXX) $(CXXFLAGS) -o $@ $<
 
 $(BUILD_DIR)/ps4_catalog.o: $(GEN_CPP) $(GEN_H) | $(BUILD_DIR)

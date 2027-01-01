@@ -4,3 +4,5 @@
 /ps4_plugin/bin/
 /ps4_plugin/generated/
 /_deps/
+__pycache__/
+*.pyc

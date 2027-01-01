@@ -34,10 +34,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install LLVM / Clang / LLD
+      - name: Install LLVM / Clang / LLD / Python Pillow
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm make curl
+          sudo apt-get install -y clang lld llvm make curl python3-pil
 
       - name: Checkout GoldHEN Plugins SDK
         uses: actions/checkout@v4
@@ -66,4 +66,5 @@ jobs:
           name: legotoypad_ps4
           path: |
             ps4_plugin/bin/legotoypad_ps4.prx
+            ps4_plugin/bin/assets.pak
             ps4_plugin/README.md

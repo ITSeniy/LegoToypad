@@ -51,9 +51,10 @@ public:
 private:
     enum class Screen : uint8_t {
         ToyPad = 0,
-        Franchises = 1,
-        Roster = 2,
-        AllCharacters = 3,
+        PadAction = 1,
+        Franchises = 2,
+        Roster = 3,
+        AllCharacters = 4,
     };
 
     enum class OpType : uint8_t {
@@ -86,13 +87,23 @@ private:
     uint32_t ComputeRegionLedColor(int regionIdx, uint64_t nowUs, bool* outLit) const;
     void SetStatus(const char* fmt, ...) __attribute__((format(printf, 2, 3)));
 
+    // Roster visual row helpers (separate Characters and Vehicles sections)
+    uint16_t GetRosterCharRows() const;
+    uint16_t GetRosterTotalRows() const;
+    uint16_t GetRosterRowItemCount(uint16_t row) const;
+    uint16_t GetRosterEntryLocalIndex(uint16_t row, uint16_t col) const;
+    void GetRosterVisualPos(uint16_t localIdx, uint16_t* outRow, uint16_t* outCol) const;
+    void ClampRosterScroll();
+
     void RenderBackground(uint32_t* fb);
     void RenderHeader(uint32_t* fb);
-    void RenderFooter(uint32_t* fb);
+    void RenderFooter(uint32_t* fb, uint64_t nowUs);
+    void RenderStatusToast(uint32_t* fb, uint64_t nowUs);
     void RenderToyPadScreen(uint32_t* fb, uint64_t nowUs);
-    void RenderFranchiseScreen(uint32_t* fb);
-    void RenderRosterScreen(uint32_t* fb);
-    void RenderAllCharsScreen(uint32_t* fb);
+    void RenderActionButtons(uint32_t* fb);
+    void RenderFranchiseScreen(uint32_t* fb, uint64_t nowUs);
+    void RenderRosterScreen(uint32_t* fb, uint64_t nowUs);
+    void RenderAllCharsScreen(uint32_t* fb, uint64_t nowUs);
 
     OrbisPthreadMutex m_mutex;
     OrbisPthreadMutex m_opMutex;
@@ -112,8 +123,13 @@ private:
     bool          m_autoCloseOnLoad = false;
     Screen        m_screen = Screen::ToyPad;
 
+    // Visual theme indices (persisted via settings.ini in Step 2)
+    uint8_t  m_wallpaperIdx = 0;
+    uint8_t  m_padSkinIdx = 0;
+
     // Navigation indices
     uint8_t  m_selectedSlot = 1; // default Center pad
+    uint8_t  m_padActionCursor = 0; // 0=Load, 1=Move, 2=Clear
     uint16_t m_franchiseCursor = 0;
     uint16_t m_franchiseScrollRow = 0;
     uint16_t m_activeFranchise = 0;
@@ -141,7 +157,8 @@ private:
     uint8_t       m_lastLedSerial = 0xFF;
     LedAnimRegion m_ledAnim[3]{};
 
-    char m_statusText[128]{};
+    char     m_statusText[128]{};
+    uint64_t m_statusStartUs = 0;
 };
 
 OverlayUI& GetOverlayUI();
