@@ -3,7 +3,6 @@
 #include "plugin_log.h"
 
 #include <arpa/inet.h>
-#include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <stdio.h>
@@ -238,7 +237,7 @@ void HandleClient(int clientFd) {
 void* ListenerThreadMain(void* /*arg*/) {
     const int serverFd = socket(AF_INET, SOCK_STREAM, 0);
     if (serverFd < 0) {
-        LogPrintf("TCP listener: socket() failed (errno=%d)\n", errno);
+        LogPrintf("TCP listener: socket() failed (ret=%d)\n", serverFd);
         g_running = false;
         return nullptr;
     }
@@ -251,15 +250,17 @@ void* ListenerThreadMain(void* /*arg*/) {
     addr.sin_port = htons(g_listenPort);
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
 
-    if (bind(serverFd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0) {
-        LogPrintf("TCP listener: bind(0.0.0.0:%u) failed (errno=%d)\n", g_listenPort, errno);
+    const int bindRet = bind(serverFd, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+    if (bindRet != 0) {
+        LogPrintf("TCP listener: bind(0.0.0.0:%u) failed (ret=%d)\n", g_listenPort, bindRet);
         close(serverFd);
         g_running = false;
         return nullptr;
     }
 
-    if (listen(serverFd, 4) != 0) {
-        LogPrintf("TCP listener: listen() failed (errno=%d)\n", errno);
+    const int listenRet = listen(serverFd, 4);
+    if (listenRet != 0) {
+        LogPrintf("TCP listener: listen() failed (ret=%d)\n", listenRet);
         close(serverFd);
         g_running = false;
         return nullptr;
