@@ -17,6 +17,13 @@ enum class ToggleCombo : uint8_t {
     Count = 4,
 };
 
+enum class QuickSwapMode : uint8_t {
+    L2R2Dpad = 0, // Hold L2 + R2 + D-Pad / Square (default)
+    L1R1Dpad = 1, // Hold L1 + R1 + D-Pad / Square
+    Off = 2,      // Disabled
+    Count = 3,
+};
+
 struct Ps4SettingsData {
     // 0..7 = Wallpaper 1..8, 8 = Gradient only
     uint8_t wallpaperIndex = 0;
@@ -32,6 +39,10 @@ struct Ps4SettingsData {
     uint8_t toggleCombo = 0;
     // Swap Cross / Circle (Confirm / Back)
     bool swapConfirmBack = false;
+    // In-game Quick Swap hotkey mode (without opening overlay)
+    uint8_t quickSwapMode = 0;
+    // Show PS4 system notification toast on in-game Quick Swap
+    bool quickSwapNotify = true;
 
     // Favorites stored by stable figureId (0 = empty)
     uint32_t favoriteIds[kMaxFavorites]{};
@@ -64,5 +75,6 @@ Ps4Settings& GetPs4Settings();
 const char* GetWallpaperName(uint8_t idx);
 const char* GetPadSkinName(uint8_t idx);
 const char* GetToggleComboName(uint8_t idx);
+const char* GetQuickSwapModeName(uint8_t idx);
 
 } // namespace LegoToypadPS4

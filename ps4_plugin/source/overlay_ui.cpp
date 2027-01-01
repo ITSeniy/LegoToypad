@@ -96,6 +96,8 @@ enum class SettingRowId : uint8_t {
     HeadControls,
     ToggleCombo,
     SwapConfirmBack,
+    QuickSwapMode,
+    QuickSwapNotify,
     HeadSystem,
     ResetDefaults,
     Count,
@@ -831,6 +833,9 @@ void* OverlayUI::OpWorkerMain(void* arg) {
             sceKernelUsleep(100000u);
             GetToypad().LoadFigure(tag, savePath, op.pad, op.slot);
             LogPrintf("Overlay LOAD '%s' -> pad=%u slot=%u\n", e.name, op.pad, op.slot);
+            if (op.notify) {
+                NotifyUser("Quick Swap: %s -> %s", e.name, kSlotLabel[op.slot]);
+            }
             break;
         }
         case OpType::Remove: {
@@ -839,9 +844,98 @@ void* OverlayUI::OpWorkerMain(void* arg) {
             break;
         }
         case OpType::Move: {
+            // If destination is occupied, lift it too so both figures trade slots cleanly.
+            SlotSnapshot snap[kMaxSlots];
+            GetToypad().GetSlotSnapshot(snap);
+            if (op.slot < kMaxSlots && op.slot != op.srcSlot && snap[op.slot].occupied) {
+                GetToypad().TempRemoveFigure(op.slot);
+            }
             sceKernelUsleep(500000u);
             GetToypad().MoveFigure(op.pad, op.slot, op.srcPad, op.srcSlot);
-            LogPrintf("Overlay MOVE %u/%u -> %u/%u\n", op.srcPad, op.srcSlot, op.pad, op.slot);
+            LogPrintf("Overlay MOVE/SWAP %u/%u -> %u/%u\n", op.srcPad, op.srcSlot, op.pad, op.slot);
+            break;
+        }
+        case OpType::QuickMoveZone: {
+            // Move/swap op.srcSlot -> op.slot from live gameplay (neither lifted yet).
+            if (op.srcSlot >= kMaxSlots || op.slot >= kMaxSlots || op.srcSlot == op.slot) break;
+            SlotSnapshot snap[kMaxSlots];
+            GetToypad().GetSlotSnapshot(snap);
+            if (!snap[op.srcSlot].occupied) break;
+
+            const Ps4CatalogEntry* srcEntry = FindCatalogEntryById(snap[op.srcSlot].figureId);
+            const Ps4CatalogEntry* dstEntry = snap[op.slot].occupied ? FindCatalogEntryById(snap[op.slot].figureId) : nullptr;
+            const char* srcName = srcEntry ? srcEntry->name : "Figure";
+            const char* zoneName = (op.pad == 1) ? "Center Pad" : (op.pad == 2 ? "Left Pad" : "Right Pad");
+
+            GetToypad().TempRemoveFigure(op.srcSlot);
+            if (snap[op.slot].occupied) {
+                GetToypad().TempRemoveFigure(op.slot);
+            }
+            sceKernelUsleep(450000u);
+            GetToypad().MoveFigure(op.pad, op.slot, op.srcPad, op.srcSlot);
+            LogPrintf("QuickMove %s (%u -> %u, swap=%u)\n", srcName, op.srcSlot, op.slot,
+                      snap[op.slot].occupied ? 1u : 0u);
+            if (op.notify) {
+                if (snap[op.slot].occupied) {
+                    NotifyUser("Quick Swap: %s <-> %s", srcName, dstEntry ? dstEntry->name : "Figure");
+                } else {
+                    NotifyUser("Quick Move: %s -> %s", srcName, zoneName);
+                }
+            }
+            break;
+        }
+        case OpType::QuickRotateZones: {
+            // Rotate primary occupied figure per zone clockwise: Left -> Center -> Right -> Left.
+            static constexpr uint8_t kLeftSlots[3]  = {0, 3, 4};
+            static constexpr uint8_t kRightSlots[3] = {2, 5, 6};
+            SlotSnapshot snap[kMaxSlots];
+            GetToypad().GetSlotSnapshot(snap);
+
+            int8_t zoneSlot[3] = {-1, -1, -1}; // 0=Left, 1=Center, 2=Right
+            for (uint8_t s : kLeftSlots)  { if (snap[s].occupied) { zoneSlot[0] = static_cast<int8_t>(s); break; } }
+            if (snap[1].occupied) zoneSlot[1] = 1;
+            for (uint8_t s : kRightSlots) { if (snap[s].occupied) { zoneSlot[2] = static_cast<int8_t>(s); break; } }
+
+            int occupiedZones = 0;
+            for (int z = 0; z < 3; ++z) if (zoneSlot[z] >= 0) ++occupiedZones;
+            if (occupiedZones == 0) {
+                if (op.notify) NotifyUser("Quick Rotate: Toy Pad is empty");
+                break;
+            }
+
+            uint8_t savedTags[3][kTagSize]{};
+            char savedPaths[3][kMaxPathLen]{};
+            bool hasTag[3] = {false, false, false};
+
+            for (int z = 0; z < 3; ++z) {
+                if (zoneSlot[z] >= 0) {
+                    hasTag[z] = GetToypad().CopySlotData(static_cast<uint8_t>(zoneSlot[z]),
+                                                         savedTags[z], savedPaths[z], nullptr);
+                    if (hasTag[z]) {
+                        GetToypad().TempRemoveFigure(static_cast<uint8_t>(zoneSlot[z]));
+                    }
+                }
+            }
+            sceKernelUsleep(450000u);
+            for (int z = 0; z < 3; ++z) {
+                if (hasTag[z]) {
+                    const uint8_t s = static_cast<uint8_t>(zoneSlot[z]);
+                    GetToypad().RemoveFigure(kSlotPad[s], s, false);
+                }
+            }
+            // Place clockwise: Left(0)->Center(1), Center(1)->Right(2), Right(2)->Left(0)
+            static constexpr uint8_t kPrimarySlot[3] = {0, 1, 2};
+            static constexpr uint8_t kZonePad[3]     = {2, 1, 3};
+            for (int z = 0; z < 3; ++z) {
+                if (!hasTag[z]) continue;
+                const int dstZ = (z + 1) % 3;
+                const uint8_t dstSlot = kPrimarySlot[dstZ];
+                GetToypad().LoadFigure(savedTags[z], savedPaths[z], kZonePad[dstZ], dstSlot);
+            }
+            LogPrintf("QuickRotate: rotated %d Toy Pad zone(s)\n", occupiedZones);
+            if (op.notify) {
+                NotifyUser("Quick Rotate: Left -> Center -> Right");
+            }
             break;
         }
         case OpType::ClearAll: {
@@ -1104,11 +1198,160 @@ void OverlayUI::PlaceEntryOnSelectedSlot(uint16_t entryIdx) {
     op.pad = kSlotPad[m_selectedSlot];
     op.slot = m_selectedSlot;
     op.writable = GetPs4Settings().Data().writableTags;
+    op.notify = false;
     QueueOp(op);
     SetStatus(ToastTone::Added, "Loaded %s -> %s", kCatalogEntries[entryIdx].name, kSlotLabel[m_selectedSlot]);
     m_screen = Screen::ToyPad;
     if (GetPs4Settings().Data().fastLoading) {
         m_open = false;
+    }
+}
+
+void OverlayUI::QuickSwapFavoriteOnSlot(uint8_t slotIdx, bool fromInGame) {
+    if (slotIdx >= kMaxSlots) return;
+    const Ps4SettingsData& cfg = GetPs4Settings().Data();
+
+    // Build candidate list from saved Favorites, or fall back to Starter Pack characters.
+    uint16_t cands[kMaxFavorites]{};
+    uint16_t candCount = 0;
+    for (uint16_t i = 0; i < cfg.favoriteCount && candCount < kMaxFavorites; ++i) {
+        const int32_t idx = FindCatalogEntryIndexById(cfg.favoriteIds[i]);
+        if (idx >= 0) {
+            cands[candCount++] = static_cast<uint16_t>(idx);
+        }
+    }
+    if (candCount == 0) {
+        static constexpr struct { const char* world; const char* name; } kStarterChars[3] = {
+            {"DC Comics", "Batman"},
+            {"The Lord of the Rings", "Gandalf"},
+            {"The LEGO Movie", "Wyldstyle"},
+        };
+        for (size_t i = 0; i < 3; ++i) {
+            const int32_t idx = FindEntryByWorldAndName(kStarterChars[i].world, kStarterChars[i].name, false);
+            if (idx >= 0) {
+                cands[candCount++] = static_cast<uint16_t>(idx);
+            }
+        }
+    }
+    if (candCount == 0) return;
+
+    SlotSnapshot snap[kMaxSlots];
+    GetToypad().GetSlotSnapshot(snap);
+    uint16_t nextPos = 0;
+    if (snap[slotIdx].occupied) {
+        for (uint16_t i = 0; i < candCount; ++i) {
+            if (kCatalogEntries[cands[i]].figureId == snap[slotIdx].figureId) {
+                nextPos = static_cast<uint16_t>((i + 1) % candCount);
+                break;
+            }
+        }
+    }
+
+    const uint16_t entryIdx = cands[nextPos];
+    PendingOp op{};
+    op.type = OpType::Load;
+    op.entryIndex = entryIdx;
+    op.pad = kSlotPad[slotIdx];
+    op.slot = slotIdx;
+    op.writable = cfg.writableTags;
+    op.notify = fromInGame && cfg.quickSwapNotify;
+    QueueOp(op);
+
+    if (!fromInGame) {
+        SetStatus(ToastTone::Added, "Quick Swap: %s -> %s",
+                  kCatalogEntries[entryIdx].name, kSlotLabel[slotIdx]);
+    }
+}
+
+void OverlayUI::HandleInGameQuickSwap(uint32_t buttons, uint32_t pressed) {
+    const Ps4SettingsData& cfg = GetPs4Settings().Data();
+    if (cfg.quickSwapMode == static_cast<uint8_t>(QuickSwapMode::Off)) {
+        return;
+    }
+
+    const uint32_t modMask = (cfg.quickSwapMode == static_cast<uint8_t>(QuickSwapMode::L1R1Dpad))
+                                 ? (kPadL1 | kPadR1)
+                                 : (kPadL2 | kPadR2);
+    if ((buttons & modMask) != modMask) {
+        return;
+    }
+
+    // D-Pad Left / Up / Right -> Quick Move active figure to Left / Center / Right Pad
+    uint8_t targetPad = 0;
+    if (pressed & kPadLeft)       targetPad = 2; // Left
+    else if (pressed & kPadUp)    targetPad = 1; // Center
+    else if (pressed & kPadRight) targetPad = 3; // Right
+
+    if (targetPad != 0) {
+        SlotSnapshot snap[kMaxSlots];
+        GetToypad().GetSlotSnapshot(snap);
+
+        // Pick source slot: prefer m_selectedSlot if occupied and on another zone;
+        // else first occupied character on another zone; else any occupied slot on another zone.
+        int8_t srcSlot = -1;
+        if (m_selectedSlot < kMaxSlots && snap[m_selectedSlot].occupied && kSlotPad[m_selectedSlot] != targetPad) {
+            srcSlot = static_cast<int8_t>(m_selectedSlot);
+        }
+        if (srcSlot < 0) {
+            for (uint8_t s = 0; s < kMaxSlots; ++s) {
+                if (!snap[s].occupied || kSlotPad[s] == targetPad) continue;
+                const Ps4CatalogEntry* e = FindCatalogEntryById(snap[s].figureId);
+                if (e && !e->isVehicle) {
+                    srcSlot = static_cast<int8_t>(s);
+                    break;
+                }
+            }
+        }
+        if (srcSlot < 0) {
+            for (uint8_t s = 0; s < kMaxSlots; ++s) {
+                if (snap[s].occupied && kSlotPad[s] != targetPad) {
+                    srcSlot = static_cast<int8_t>(s);
+                    break;
+                }
+            }
+        }
+        if (srcSlot < 0) {
+            if (cfg.quickSwapNotify) {
+                NotifyUser("Quick Move: no figure on another zone");
+            }
+            return;
+        }
+
+        // Pick destination slot on targetPad: first free slot, else primary slot (triggers Swap!).
+        uint8_t dstSlot = 1;
+        if (targetPad == 1) {
+            dstSlot = 1;
+        } else if (targetPad == 2) {
+            dstSlot = !snap[0].occupied ? 0 : (!snap[3].occupied ? 3 : (!snap[4].occupied ? 4 : 0));
+        } else {
+            dstSlot = !snap[2].occupied ? 2 : (!snap[5].occupied ? 5 : (!snap[6].occupied ? 6 : 2));
+        }
+
+        m_selectedSlot = dstSlot;
+        PendingOp op{};
+        op.type = OpType::QuickMoveZone;
+        op.srcSlot = static_cast<uint8_t>(srcSlot);
+        op.srcPad = kSlotPad[srcSlot];
+        op.slot = dstSlot;
+        op.pad = targetPad;
+        op.notify = cfg.quickSwapNotify;
+        QueueOp(op);
+        return;
+    }
+
+    // D-Pad Down -> Quick Swap next Favorite onto active slot
+    if (pressed & kPadDown) {
+        QuickSwapFavoriteOnSlot(m_selectedSlot, true);
+        return;
+    }
+
+    // Square -> Rotate all 3 zones clockwise (Left -> Center -> Right -> Left)
+    if (pressed & kPadSquare) {
+        PendingOp op{};
+        op.type = OpType::QuickRotateZones;
+        op.notify = cfg.quickSwapNotify;
+        QueueOp(op);
+        return;
     }
 }
 
@@ -1281,6 +1524,16 @@ void OverlayUI::AdjustSettingsRow(int delta, bool allowAction) {
         cfg.swapConfirmBack = !cfg.swapConfirmBack;
         store.Save();
         break;
+    case SettingRowId::QuickSwapMode: {
+        const int total = static_cast<int>(QuickSwapMode::Count);
+        cfg.quickSwapMode = static_cast<uint8_t>((static_cast<int>(cfg.quickSwapMode) + step + total) % total);
+        store.Save();
+        break;
+    }
+    case SettingRowId::QuickSwapNotify:
+        cfg.quickSwapNotify = !cfg.quickSwapNotify;
+        store.Save();
+        break;
     case SettingRowId::ResetDefaults:
         if (allowAction) {
             store.ResetToDefaults();
@@ -1427,6 +1680,12 @@ void OverlayUI::HandleButtonPress(uint32_t pressed) {
         }
         if (pressed & confirmBtn) {
             if (m_movingActive) {
+                SlotSnapshot snap[kMaxSlots];
+                GetToypad().GetSlotSnapshot(snap);
+                const bool isSwap = (m_selectedSlot != m_moveSrcSlot && snap[m_selectedSlot].occupied);
+                const Ps4CatalogEntry* srcE = FindCatalogEntryById(snap[m_moveSrcSlot].figureId);
+                const Ps4CatalogEntry* dstE = isSwap ? FindCatalogEntryById(snap[m_selectedSlot].figureId) : nullptr;
+
                 PendingOp op{};
                 op.type = OpType::Move;
                 op.pad = kSlotPad[m_selectedSlot];
@@ -1435,7 +1694,13 @@ void OverlayUI::HandleButtonPress(uint32_t pressed) {
                 op.srcSlot = m_moveSrcSlot;
                 QueueOp(op);
                 m_movingActive = false;
-                SetStatus(ToastTone::Move, "Moved figure to %s", kSlotLabel[m_selectedSlot]);
+                if (isSwap) {
+                    SetStatus(ToastTone::Move, "Swapped %s <-> %s",
+                              srcE ? srcE->name : "Figure",
+                              dstE ? dstE->name : "Figure");
+                } else {
+                    SetStatus(ToastTone::Move, "Moved figure to %s", kSlotLabel[m_selectedSlot]);
+                }
                 if (cfg.fastLoading) {
                     m_open = false;
                 }
@@ -1443,6 +1708,14 @@ void OverlayUI::HandleButtonPress(uint32_t pressed) {
                 m_padActionCursor = 0;
                 m_screen = Screen::PadAction;
             }
+            return;
+        }
+        if (pressed & kPadL2) {
+            if (m_movingActive) {
+                GetToypad().CancelRemoveFigure(m_moveSrcSlot);
+                m_movingActive = false;
+            }
+            QuickSwapFavoriteOnSlot(m_selectedSlot, false);
             return;
         }
         if (pressed & kPadSquare) {
@@ -1709,7 +1982,11 @@ bool OverlayUI::ProcessPadInput(uint32_t buttons, uint8_t lx, uint8_t ly) {
 
     if (!m_open) {
         m_abilitiesPeekHeld = false;
+        const uint32_t pressedInGame = buttons & ~m_prevButtons;
         m_prevButtons = buttons;
+        if (pressedInGame != 0) {
+            HandleInGameQuickSwap(buttons, pressedInGame);
+        }
         scePthreadMutexUnlock(&m_mutex);
         return false;
     }
@@ -2040,8 +2317,9 @@ void OverlayUI::RenderFooter(uint32_t* fb, uint64_t nowUs) {
     int32_t x = 38;
 
     if (m_screen == Screen::ToyPad) {
-        x = DrawDs4Hint(fb, x, cy, icConfirm, fkConfirm, m_movingActive ? "Place Here" : "Actions", Rgb(88, 180, 255));
+        x = DrawDs4Hint(fb, x, cy, icConfirm, fkConfirm, m_movingActive ? "Place / Swap" : "Actions", Rgb(88, 180, 255));
         x = DrawDs4Hint(fb, x, cy, kAssetDs4Square, "SQ", m_movingActive ? "Cancel" : "Move", Rgb(235, 130, 215));
+        x = DrawDs4Hint(fb, x, cy, kAssetDs4L2, "L2", "Fav Swap", kGoldStarColor);
         x = DrawDs4Hint(fb, x, cy, kAssetDs4L1, "L1", "Clear", Rgb(255, 120, 120));
         x = DrawDs4Hint(fb, x, cy, kAssetDs4R1, "R1", "Load", Rgb(255, 195, 85));
         x = DrawDs4Hint(fb, x, cy, icBack, fkBack, m_movingActive ? "Cancel" : "Close", Rgb(255, 110, 110));
@@ -2661,6 +2939,15 @@ void OverlayUI::RenderSettingsScreen(uint32_t* fb) {
         case SettingRowId::SwapConfirmBack:
             label = "Confirm / Back Buttons: ";
             val = cfg.swapConfirmBack ? "Circle / Cross (JP/Asia)" : "Cross / Circle (Default)";
+            break;
+        case SettingRowId::QuickSwapMode:
+            label = "In-Game Quick Swap Hotkeys: ";
+            val = GetQuickSwapModeName(cfg.quickSwapMode);
+            break;
+        case SettingRowId::QuickSwapNotify:
+            label = "Quick Swap PS4 Notifications: ";
+            val = cfg.quickSwapNotify ? "ON" : "OFF";
+            valCol = cfg.quickSwapNotify ? Rgb(126, 226, 142) : Rgb(255, 108, 108);
             break;
         case SettingRowId::ResetDefaults:
             label = "Reset Settings to Defaults";

@@ -83,6 +83,7 @@ public:
     // LED mirror snapshot for GET_LED protocol v2 and native PS4 overlay.
     void GetLedSnapshot(LedPadState outStates[3], uint8_t* outSerial);
     void GetSlotSnapshot(SlotSnapshot outSlots[kMaxSlots]);
+    bool CopySlotData(uint8_t slot, uint8_t outData[kTagSize], char outSavePath[kMaxPathLen], uint32_t* outId);
 
 private:
     static uint8_t GenerateChecksum(const uint8_t* data, size_t numBytes);

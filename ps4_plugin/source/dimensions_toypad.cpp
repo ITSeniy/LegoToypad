@@ -796,8 +796,11 @@ void DimensionsToypad::MoveFigure(uint8_t newPad, uint8_t newSlot, uint8_t oldPa
         return;
     }
 
-    uint8_t savedData[kTagSize];
-    char savedPath[kMaxPathLen]{};
+    uint8_t oldData[kTagSize];
+    char oldPath[kMaxPathLen]{};
+    bool dstOccupied = false;
+    uint8_t dstData[kTagSize];
+    char dstPath[kMaxPathLen]{};
     {
         scePthreadMutexLock(&m_mutex);
         const DimensionsFigure& oldFig = m_figures[oldSlot];
@@ -805,14 +808,29 @@ void DimensionsToypad::MoveFigure(uint8_t newPad, uint8_t newSlot, uint8_t oldPa
             scePthreadMutexUnlock(&m_mutex);
             return;
         }
-        memcpy(savedData, oldFig.data, kTagSize);
-        strncpy(savedPath, oldFig.savePath, kMaxPathLen - 1);
+        memcpy(oldData, oldFig.data, kTagSize);
+        strncpy(oldPath, oldFig.savePath, kMaxPathLen - 1);
+
+        const DimensionsFigure& dstFig = m_figures[newSlot];
+        if (dstFig.index != 255) {
+            dstOccupied = true;
+            memcpy(dstData, dstFig.data, kTagSize);
+            strncpy(dstPath, dstFig.savePath, kMaxPathLen - 1);
+        }
         scePthreadMutexUnlock(&m_mutex);
     }
 
-    RemoveFigure(newPad, newSlot, true);
-    RemoveFigure(oldPad, oldSlot, false);
-    LoadFigure(savedData, savedPath, newPad, newSlot);
+    if (dstOccupied) {
+        // True Swap-on-Move: swap both figures cleanly (preserving vehicle save paths).
+        RemoveFigure(newPad, newSlot, false);
+        RemoveFigure(oldPad, oldSlot, false);
+        LoadFigure(oldData, oldPath, newPad, newSlot);
+        LoadFigure(dstData, dstPath, oldPad, oldSlot);
+    } else {
+        RemoveFigure(newPad, newSlot, true);
+        RemoveFigure(oldPad, oldSlot, false);
+        LoadFigure(oldData, oldPath, newPad, newSlot);
+    }
 }
 
 void DimensionsToypad::TempRemoveFigure(uint8_t slot) {
@@ -892,6 +910,28 @@ void DimensionsToypad::GetSlotSnapshot(SlotSnapshot outSlots[kMaxSlots]) {
         outSlots[i].figureId = m_figures[i].id;
     }
     scePthreadMutexUnlock(&m_mutex);
+}
+
+bool DimensionsToypad::CopySlotData(uint8_t slot, uint8_t outData[kTagSize], char outSavePath[kMaxPathLen], uint32_t* outId) {
+    if (slot >= kMaxSlots) {
+        return false;
+    }
+    scePthreadMutexLock(&m_mutex);
+    const DimensionsFigure& fig = m_figures[slot];
+    if (fig.index == 255) {
+        scePthreadMutexUnlock(&m_mutex);
+        return false;
+    }
+    memcpy(outData, fig.data, kTagSize);
+    if (outSavePath) {
+        strncpy(outSavePath, fig.savePath, kMaxPathLen - 1);
+        outSavePath[kMaxPathLen - 1] = '\0';
+    }
+    if (outId) {
+        *outId = fig.id;
+    }
+    scePthreadMutexUnlock(&m_mutex);
+    return true;
 }
 
 } // namespace LegoToypadPS4

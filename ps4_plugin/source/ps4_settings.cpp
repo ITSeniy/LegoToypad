@@ -64,6 +64,16 @@ const char* GetToggleComboName(uint8_t idx) {
     return "L3 + R3";
 }
 
+const char* GetQuickSwapModeName(uint8_t idx) {
+    static constexpr const char* kNames[] = {
+        "L2 + R2 + D-Pad / Square",
+        "L1 + R1 + D-Pad / Square",
+        "OFF",
+    };
+    if (idx < 3) return kNames[idx];
+    return "L2 + R2 + D-Pad / Square";
+}
+
 void Ps4Settings::ResetToDefaults() {
     m_data.wallpaperIndex = 0;
     m_data.padSkinIndex = 0;
@@ -72,6 +82,8 @@ void Ps4Settings::ResetToDefaults() {
     m_data.writableTags = true;
     m_data.toggleCombo = 0;
     m_data.swapConfirmBack = false;
+    m_data.quickSwapMode = 0;
+    m_data.quickSwapNotify = true;
     Save();
 }
 
@@ -116,6 +128,12 @@ void Ps4Settings::LoadOnce() {
     }
     if (ParseLineValue(buf, "SwapConfirmBack", &v)) {
         m_data.swapConfirmBack = (v != 0);
+    }
+    if (ParseLineValue(buf, "QuickSwapMode", &v) && v >= 0 && v < static_cast<long>(QuickSwapMode::Count)) {
+        m_data.quickSwapMode = static_cast<uint8_t>(v);
+    }
+    if (ParseLineValue(buf, "QuickSwapNotify", &v)) {
+        m_data.quickSwapNotify = (v != 0);
     }
 
     m_data.favoriteCount = 0;
@@ -166,6 +184,8 @@ bool Ps4Settings::Save() const {
         "\n[Input]\n"
         "ToggleCombo=%u\n"
         "SwapConfirmBack=%u\n"
+        "QuickSwapMode=%u\n"
+        "QuickSwapNotify=%u\n"
         "\n[Favorites]\n"
         "FavCount=%u\n",
         static_cast<unsigned>(m_data.wallpaperIndex),
@@ -175,6 +195,8 @@ bool Ps4Settings::Save() const {
         m_data.writableTags ? 1u : 0u,
         static_cast<unsigned>(m_data.toggleCombo),
         m_data.swapConfirmBack ? 1u : 0u,
+        static_cast<unsigned>(m_data.quickSwapMode),
+        m_data.quickSwapNotify ? 1u : 0u,
         static_cast<unsigned>(m_data.favoriteCount));
 
     for (uint16_t i = 0; i < m_data.favoriteCount && pos > 0 && static_cast<size_t>(pos) < sizeof(buf) - 32; ++i) {

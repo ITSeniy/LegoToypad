@@ -102,6 +102,8 @@ private:
         Remove = 2,
         Move = 3,
         ClearAll = 4,
+        QuickMoveZone = 5,
+        QuickRotateZones = 6,
     };
 
     struct PendingOp {
@@ -112,6 +114,7 @@ private:
         uint8_t  srcPad = 1;
         uint8_t  srcSlot = 0;
         bool     writable = true;
+        bool     notify = false;
     };
 
     struct LedAnimRegion {
@@ -140,6 +143,8 @@ private:
     void OpenAllCharsRoster();
     void OpenPlusPicker(uint16_t groupIdx);
     void PlaceEntryOnSelectedSlot(uint16_t entryIdx);
+    void QuickSwapFavoriteOnSlot(uint8_t slotIdx, bool fromInGame);
+    void HandleInGameQuickSwap(uint32_t buttons, uint32_t pressed);
 
     // Roster visual row helpers (separate Characters and Vehicles sections)
     uint16_t GetRosterCharCount() const;
