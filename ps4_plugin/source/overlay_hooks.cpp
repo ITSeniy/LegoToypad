@@ -337,12 +337,14 @@ void TryHookPad() {
     LogPrintf("Overlay: Found libScePad (handle=%d)\n", padMod);
     void* addr = nullptr;
     if (sceKernelDlsym(padMod, "scePadRead", &addr) == 0 && addr) {
+        LogPrintf("Overlay: dlsym(scePadRead) = %p\n", addr);
         g_hookPadRead.name = "scePadRead";
         g_hookPadRead.hookFn = reinterpret_cast<void*>(&scePadRead_hook);
         InstallSafeHook(&g_hookPadRead, addr);
     }
     addr = nullptr;
     if (sceKernelDlsym(padMod, "scePadReadState", &addr) == 0 && addr) {
+        LogPrintf("Overlay: dlsym(scePadReadState) = %p\n", addr);
         g_hookPadReadState.name = "scePadReadState";
         g_hookPadReadState.hookFn = reinterpret_cast<void*>(&scePadReadState_hook);
         InstallSafeHook(&g_hookPadReadState, addr);
@@ -399,6 +401,10 @@ void TryHookVideoAndGnm() {
 }
 
 void* OverlayWatcherMain(void* /*arg*/) {
+    // Wait until libc _init_env has completely finished before mmap/mprotect/hooking
+    // system libraries (Pad / VideoOut / GNM).
+    sceKernelUsleep(1200000u); // 1.2 s
+    LogPrintf("Overlay watcher starting module hooks...\n");
     for (int i = 0; i < 600 && g_watcherRunning; ++i) {
         TryHookPad();
         TryHookVideoAndGnm();
@@ -407,7 +413,7 @@ void* OverlayWatcherMain(void* /*arg*/) {
             NotifyUser("LegoToypad Overlay ready: press L3 + R3");
             break;
         }
-        sceKernelUsleep(25000u); // 25 ms
+        sceKernelUsleep(50000u); // 50 ms
     }
     return nullptr;
 }
@@ -420,14 +426,7 @@ bool InstallOverlayHooks() {
         g_voMutexReady = true;
     }
 
-    TryHookPad();
-    TryHookVideoAndGnm();
-
-    if (g_padHooked && g_videoHooked && g_gnmHooked) {
-        LogPrintf("Overlay: all Pad + VideoOut + GNM hooks installed immediately!\n");
-        return true;
-    }
-
+    // Always defer overlay hooking out of plugin_load (_init_env) into the background watcher.
     g_watcherRunning = true;
     if (scePthreadCreate(&g_watcherThread, nullptr, OverlayWatcherMain, nullptr, "ltp_ovw") == 0) {
         g_watcherStarted = true;

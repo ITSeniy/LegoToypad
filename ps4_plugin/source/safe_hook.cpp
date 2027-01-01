@@ -147,18 +147,26 @@ bool InstallSafeHook(SafeHook* slot, void* targetFn) {
     const size_t minPatch = canRel32 ? 5u : 14u;
     const auto* code = static_cast<const uint8_t*>(targetFn);
 
+    const uint64_t pageBase = targetAddr & ~static_cast<uint64_t>(0x3FFFull);
+    const size_t pageSpan = static_cast<size_t>(((targetAddr + 5u - pageBase) + 0x3FFFull) & ~static_cast<uint64_t>(0x3FFFull));
+
     // Special case: 5-byte relative tail-jump (0xE9 rel32).
     if (canRel32 && code[0] == 0xE9) {
         int32_t origDisp = 0;
         memcpy(&origDisp, code + 1, sizeof(origDisp));
         const uint64_t origTarget = static_cast<uint64_t>(static_cast<int64_t>(targetAddr + 5u) + origDisp);
 
+        const int32_t mp = sceKernelMprotect(reinterpret_cast<void*>(pageBase), pageSpan, VM_PROT_ALL);
+        if (mp < 0) {
+            LogPrintf("  SKIP %-34s @ %p: sceKernelMprotect failed (0x%08x)\n", slot->name, targetFn, mp);
+            return false;
+        }
+
         slot->target = targetFn;
         slot->copiedLen = 5u;
         memcpy(slot->origBytes, code, 5u);
         slot->stub = reinterpret_cast<void*>(origTarget);
 
-        sceKernelMprotect(targetFn, 5u, VM_PROT_ALL);
         uint8_t jmp5[5];
         jmp5[0] = 0xE9;
         const int32_t disp32 = static_cast<int32_t>(relDiff);
@@ -270,12 +278,18 @@ bool InstallSafeHook(SafeHook* slot, void* targetFn) {
     memcpy(stub, stubBuf, stubLen);
     scePthreadMutexUnlock(&g_poolMutex);
 
+    const size_t patchPageSpan = static_cast<size_t>(((targetAddr + copied - pageBase) + 0x3FFFull) & ~static_cast<uint64_t>(0x3FFFull));
+    const int32_t mp = sceKernelMprotect(reinterpret_cast<void*>(pageBase), patchPageSpan, VM_PROT_ALL);
+    if (mp < 0) {
+        LogPrintf("  SKIP %-34s @ %p: sceKernelMprotect failed (0x%08x)\n", slot->name, targetFn, mp);
+        return false;
+    }
+
     slot->target = targetFn;
     slot->copiedLen = copied;
     memcpy(slot->origBytes, code, copied);
     slot->stub = stub;
 
-    sceKernelMprotect(targetFn, copied, VM_PROT_ALL);
     if (canRel32) {
         uint8_t patch[32];
         memset(patch, 0x90, copied);
