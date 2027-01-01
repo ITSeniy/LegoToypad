@@ -20,7 +20,7 @@ extern "C" {
 attr_public const char* g_pluginName = "legotoypad_ps4";
 attr_public const char* g_pluginDesc = "LEGO Dimensions virtual Toypad (libSceUsbd + TCP listener)";
 attr_public const char* g_pluginAuth = "LegoToypad";
-attr_public uint32_t    g_pluginVersion = 0x00000100; // 1.00
+attr_public uint32_t    g_pluginVersion = 0x00000102; // 1.02
 
 } // extern "C"
 
@@ -59,23 +59,12 @@ int32_t attr_public plugin_load(int32_t argc, const char* argv[]) {
 
     LogInit();
     LogPrintf("========================================\n");
-    LogPrintf("%s v0x%08x loading (GoldHEN SDK 0x%08x)\n",
-              g_pluginName, g_pluginVersion, sys_sdk_version());
+    LogPrintf("%s v0x%08x (build 4) loading...\n", g_pluginName, g_pluginVersion);
 
-    struct proc_info info{};
-    const int procRet = sys_sdk_proc_info(&info);
-    if (procRet == 0) {
-        LogPrintf("Process: pid=%d name=%s titleid=%s ver=%s base=0x%lx\n",
-                  info.pid, info.name, info.titleid, info.version,
-                  static_cast<unsigned long>(info.base_address));
-    } else {
-        LogPrintf("sys_sdk_proc_info returned %d\n", procRet);
-    }
-
-    LogPrintf("Initializing Toypad state...\n");
+    LogPrintf("Step 1: Initializing Toypad state...\n");
     LegoToypadPS4::GetToypad().Init();
 
-    LogPrintf("Installing USB hooks...\n");
+    LogPrintf("Step 2: Installing USB hooks...\n");
     if (!LegoToypadPS4::InstallUsbdHooks()) {
         LogPrintf("ERROR: failed to install libSceUsbd hooks\n");
         LegoToypadPS4::GetToypad().Shutdown();
@@ -83,7 +72,7 @@ int32_t attr_public plugin_load(int32_t argc, const char* argv[]) {
     }
 
     const uint16_t port = ReadConfiguredPort();
-    LogPrintf("Starting TCP listener on port %u...\n", port);
+    LogPrintf("Step 3: Starting TCP listener on port %u...\n", port);
     if (!LegoToypadPS4::StartTcpListener(port)) {
         LogPrintf("ERROR: failed to start TCP listener on port %u\n", port);
         LegoToypadPS4::RemoveUsbdHooks();
@@ -91,7 +80,7 @@ int32_t attr_public plugin_load(int32_t argc, const char* argv[]) {
         return -1;
     }
 
-    LogPrintf("plugin_load completed successfully\n");
+    LogPrintf("Step 4: plugin_load completed successfully\n");
     return 0;
 }
 
