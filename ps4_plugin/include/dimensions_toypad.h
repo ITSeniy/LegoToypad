@@ -60,8 +60,10 @@ public:
     bool PopResponseWait(uint8_t outBuf[kPacketSize], uint32_t timeoutUs);
     bool TryPopResponse(uint8_t outBuf[kPacketSize]);
 
-    // Wake any waiting reader immediately (e.g., on transfer cancel or unload).
+    // Wake any waiting reader immediately (e.g., on transfer submit/cancel or unload).
     void WakeReaders();
+    uint32_t GetWakeSeq();
+    void WaitForActivity(uint32_t seenSeq, uint32_t timeoutUs);
 
     // External figure control (called by TCP listener, or future Web/Overlay UI).
     // pad: 1 = center, 2 = left, 3 = right; slot: 0..6.
@@ -105,6 +107,7 @@ private:
     bool              m_initialized = false;
     bool              m_shutdown = false;
     bool              m_isAwake = false;
+    uint32_t          m_wakeSeq = 0;
 
     DimensionsFigure m_figures[kMaxSlots]{};
     PacketQueue      m_queryQueue;

@@ -150,7 +150,29 @@ void DimensionsToypad::WakeReaders() {
         return;
     }
     scePthreadMutexLock(&m_mutex);
+    ++m_wakeSeq;
     scePthreadCondBroadcast(&m_cond);
+    scePthreadMutexUnlock(&m_mutex);
+}
+
+uint32_t DimensionsToypad::GetWakeSeq() {
+    if (!m_initialized) {
+        return 0;
+    }
+    scePthreadMutexLock(&m_mutex);
+    const uint32_t seq = m_wakeSeq;
+    scePthreadMutexUnlock(&m_mutex);
+    return seq;
+}
+
+void DimensionsToypad::WaitForActivity(uint32_t seenSeq, uint32_t timeoutUs) {
+    if (!m_initialized || timeoutUs == 0) {
+        return;
+    }
+    scePthreadMutexLock(&m_mutex);
+    if (!m_shutdown && m_wakeSeq == seenSeq && m_queryQueue.Empty() && !(m_isAwake && !m_eventQueue.Empty())) {
+        scePthreadCondTimedwait(&m_cond, &m_mutex, timeoutUs);
+    }
     scePthreadMutexUnlock(&m_mutex);
 }
 
@@ -551,8 +573,10 @@ void DimensionsToypad::ProcessCommand(const uint8_t* buf, size_t len) {
             0x47, 0x4F, 0x20, 0x32, 0x30, 0x31, 0x34, 0x46
         };
         memcpy(reply, kWakeReply, sizeof(kWakeReply));
+        reply[2] = sequence;
+        reply[16] = GenerateChecksum(reply, 16);
         m_isAwake = false;
-        LogPrintf("Toypad cmd 0xB0 (Wake)\n");
+        LogPrintf("Toypad cmd 0xB0 (Wake) seq=%u\n", sequence);
         break;
     }
     case 0xB1: // Seed
@@ -597,6 +621,7 @@ void DimensionsToypad::ProcessCommand(const uint8_t* buf, size_t len) {
     }
 
     m_queryQueue.Push(reply);
+    ++m_wakeSeq;
     scePthreadCondBroadcast(&m_cond);
     scePthreadMutexUnlock(&m_mutex);
 }
@@ -714,6 +739,7 @@ uint32_t DimensionsToypad::LoadFigure(const uint8_t tagData[kTagSize], const cha
     evt[13] = GenerateChecksum(evt, 13);
 
     m_eventQueue.Push(evt);
+    ++m_wakeSeq;
     scePthreadCondBroadcast(&m_cond);
     scePthreadMutexUnlock(&m_mutex);
     return id;
@@ -751,6 +777,7 @@ void DimensionsToypad::RemoveFigure(uint8_t pad, uint8_t slot, bool fullRemove) 
         m_eventQueue.Push(evt);
         fig.Save();
         fig.savePath[0] = '\0';
+        ++m_wakeSeq;
         scePthreadCondBroadcast(&m_cond);
     }
 
@@ -811,6 +838,7 @@ void DimensionsToypad::TempRemoveFigure(uint8_t slot) {
         evt[12] = fig.data[7];
         evt[13] = GenerateChecksum(evt, 13);
         m_eventQueue.Push(evt);
+        ++m_wakeSeq;
         scePthreadCondBroadcast(&m_cond);
     }
     scePthreadMutexUnlock(&m_mutex);
@@ -839,6 +867,7 @@ void DimensionsToypad::CancelRemoveFigure(uint8_t slot) {
         evt[12] = fig.data[7];
         evt[13] = GenerateChecksum(evt, 13);
         m_eventQueue.Push(evt);
+        ++m_wakeSeq;
         scePthreadCondBroadcast(&m_cond);
     }
     scePthreadMutexUnlock(&m_mutex);

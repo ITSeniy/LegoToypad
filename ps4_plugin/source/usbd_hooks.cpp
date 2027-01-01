@@ -190,12 +190,25 @@ volatile bool     g_virtualDeviceReady = false;
 bool              g_loggedFirstList = false;
 bool              g_loggedFirstOutTx = false;
 bool              g_loggedFirstInTx = false;
+bool              g_loggedFirstHandleEvents = false;
+bool              g_loggedFirstOutCb = false;
+bool              g_loggedFirstInCb = false;
+uint32_t          g_openVidPidCount = 0;
+uint32_t          g_resetCount = 0;
 
 // Background watcher thread that waits for the game to load libSceUsbd.sprx
 // without touching libSceSysmodule.sprx.
 volatile bool g_watcherRunning = false;
 OrbisPthread  g_watcherThread{};
 bool          g_watcherStarted = false;
+
+// Dedicated dispatch thread for virtual Toypad async callbacks.
+// Delivering virtual transfer callbacks from our own serialized thread ensures
+// Wake/Seed/Challenge/IN responses always fire even if the game's event thread
+// entered real sceUsbdHandleEvents() before our watcher attached.
+volatile bool g_cbThreadRunning = false;
+OrbisPthread  g_cbThread{};
+bool          g_cbThreadStarted = false;
 
 // Shared RWX pool for call-original stubs (one sceKernelMmap allocation).
 constexpr size_t kStubPoolSize = 16384;
@@ -254,6 +267,7 @@ struct SafeHook {
     X(sceUsbdHandleEvents) \
     X(sceUsbdHandleEventsTimeout) \
     X(sceUsbdHandleEventsLocked) \
+    X(sceUsbdWaitForEvent) \
     X(sceUsbdCheckConnected) \
     X(sceUsbdGetStringDescriptorAscii)
 
@@ -487,6 +501,10 @@ void CompleteTransferNow(SceUsbdTransfer* tx, int32_t status, int32_t actualLen)
 }
 
 bool ProcessVirtualEvents(uint32_t waitUs) {
+    // Capture wakeSeq BEFORE checking queues so a concurrent SubmitTransfer
+    // can never slip in between our check and WaitForActivity().
+    const uint32_t seenSeq = GetToypad().GetWakeSeq();
+
     SceUsbdTransfer* cancelledLocal[kMaxTransfers];
     size_t cancelledCount = 0;
 
@@ -514,6 +532,11 @@ bool ProcessVirtualEvents(uint32_t waitUs) {
     }
     for (size_t i = 0; i < completedOutCount; ++i) {
         SceUsbdTransfer* tx = completedOutLocal[i];
+        if (!g_loggedFirstOutCb) {
+            g_loggedFirstOutCb = true;
+            LogPrintf("Delivering first virtual OUT callback (cb=%p, len=%d)\n",
+                      reinterpret_cast<void*>(tx->callback), tx->length);
+        }
         CompleteTransferNow(tx, SCE_USBD_TRANSFER_COMPLETED, tx->length);
     }
 
@@ -523,7 +546,7 @@ bool ProcessVirtualEvents(uint32_t waitUs) {
         uint8_t pkt[kPacketSize];
         bool gotPacket = GetToypad().TryPopResponse(pkt);
         if (!gotPacket && !handledAnything && waitUs > 0) {
-            const uint32_t capUs = waitUs > 20000u ? 20000u : waitUs;
+            const uint32_t capUs = waitUs > 10000u ? 10000u : waitUs;
             gotPacket = GetToypad().PopResponseWait(pkt, capUs);
         }
 
@@ -539,16 +562,30 @@ bool ProcessVirtualEvents(uint32_t waitUs) {
                                               : kPacketSize;
                     memcpy(inTx->buffer, pkt, toCopy);
                 }
+                if (!g_loggedFirstInCb) {
+                    g_loggedFirstInCb = true;
+                    LogPrintf("Delivering first virtual IN callback (cb=%p, pkt[0..3]=%02X %02X %02X %02X)\n",
+                              reinterpret_cast<void*>(inTx->callback), pkt[0], pkt[1], pkt[2], pkt[3]);
+                }
                 CompleteTransferNow(inTx, SCE_USBD_TRANSFER_COMPLETED,
                                     inTx->length < static_cast<int32_t>(kPacketSize)
                                         ? inTx->length
                                         : static_cast<int32_t>(kPacketSize));
+                handledAnything = true;
             }
         }
         return true;
     }
 
-    return handledAnything;
+    // Even when no virtual transfer is pending YET (e.g., game's event thread
+    // enters sceUsbdHandleEvents before submitting its first transfer), NEVER
+    // let it block indefinitely inside real libSceUsbd's kernel poll()!
+    if (!handledAnything && waitUs > 0 && g_virtualDeviceReady) {
+        const uint32_t capUs = waitUs > 10000u ? 10000u : waitUs;
+        GetToypad().WaitForActivity(seenSeq, capUs);
+    }
+
+    return g_virtualDeviceReady || handledAnything;
 }
 
 // -----------------------------------------------------------------------------
@@ -790,7 +827,11 @@ int32_t sceUsbdOpen_hook(SceUsbdDevice* dev, SceUsbdDeviceHandle** devHandle) {
 
 SceUsbdDeviceHandle* sceUsbdOpenDeviceWithVidPid_hook(uint16_t vid, uint16_t pid) {
     if (vid == kToypadVid && pid == kToypadPid) {
-        LogPrintf("sceUsbdOpenDeviceWithVidPid(0x%04X, 0x%04X) -> virtual handle\n", vid, pid);
+        ++g_openVidPidCount;
+        if (g_openVidPidCount <= 5 || (g_openVidPidCount % 500) == 0) {
+            LogPrintf("sceUsbdOpenDeviceWithVidPid(0x%04X, 0x%04X) -> virtual handle (#%u)\n",
+                      vid, pid, g_openVidPidCount);
+        }
         return reinterpret_cast<SceUsbdDeviceHandle*>(&g_virtualHandle);
     }
     auto orig = OrigFn<SceUsbdDeviceHandle* (*)(uint16_t, uint16_t)>(kHook_sceUsbdOpenDeviceWithVidPid);
@@ -879,7 +920,15 @@ int32_t sceUsbdClearHalt_hook(SceUsbdDeviceHandle* devHandle, uint8_t endpoint) 
 
 int32_t sceUsbdResetDevice_hook(SceUsbdDeviceHandle* devHandle) {
     if (IsVirtualHandle(devHandle)) {
-        LogPrintf("sceUsbdResetDevice(virtual Toypad) -> OK\n");
+        ++g_resetCount;
+        if (g_resetCount <= 5 || (g_resetCount % 500) == 0) {
+            LogPrintf("sceUsbdResetDevice(virtual Toypad) -> OK (#%u)\n", g_resetCount);
+        }
+        scePthreadMutexLock(&g_transferMutex);
+        g_pendingIn.Clear();
+        g_completedOut.Clear();
+        g_cancelledTx.Clear();
+        scePthreadMutexUnlock(&g_transferMutex);
         return SCE_USBD_OK;
     }
     auto orig = OrigFn<int32_t (*)(SceUsbdDeviceHandle*)>(kHook_sceUsbdResetDevice);
@@ -1045,7 +1094,12 @@ int32_t sceUsbdCancelTransfer_hook(SceUsbdTransfer* transfer) {
 }
 
 int32_t sceUsbdHandleEvents_hook() {
-    if (ProcessVirtualEvents(20000u)) {
+    if (!g_loggedFirstHandleEvents) {
+        g_loggedFirstHandleEvents = true;
+        LogPrintf("First sceUsbdHandleEvents() call\n");
+    }
+    if (g_virtualDeviceReady) {
+        sceKernelUsleep(10000u);
         return SCE_USBD_OK;
     }
     auto orig = OrigFn<int32_t (*)()>(kHook_sceUsbdHandleEvents);
@@ -1053,16 +1107,25 @@ int32_t sceUsbdHandleEvents_hook() {
 }
 
 int32_t sceUsbdHandleEventsTimeout_hook(SceUsbdTimeval* tv) {
-    uint32_t waitUs = 20000u;
-    if (tv) {
-        if (tv->tv_sec <= 0 && tv->tv_usec <= 0) {
-            waitUs = 0;
-        } else {
-            const int64_t totalUs = tv->tv_sec * 1000000LL + tv->tv_usec;
-            waitUs = totalUs > 20000LL ? 20000u : static_cast<uint32_t>(totalUs);
-        }
+    if (!g_loggedFirstHandleEvents) {
+        g_loggedFirstHandleEvents = true;
+        LogPrintf("First sceUsbdHandleEventsTimeout(sec=%lld, usec=%lld) call\n",
+                  tv ? static_cast<long long>(tv->tv_sec) : -1LL,
+                  tv ? static_cast<long long>(tv->tv_usec) : -1LL);
     }
-    if (ProcessVirtualEvents(waitUs)) {
+    if (g_virtualDeviceReady) {
+        uint32_t sleepUs = 10000u;
+        if (tv) {
+            if (tv->tv_sec <= 0 && tv->tv_usec <= 0) {
+                sleepUs = 0;
+            } else {
+                const int64_t totalUs = tv->tv_sec * 1000000LL + tv->tv_usec;
+                sleepUs = totalUs > 10000LL ? 10000u : static_cast<uint32_t>(totalUs);
+            }
+        }
+        if (sleepUs > 0) {
+            sceKernelUsleep(sleepUs);
+        }
         return SCE_USBD_OK;
     }
     auto orig = OrigFn<int32_t (*)(SceUsbdTimeval*)>(kHook_sceUsbdHandleEventsTimeout);
@@ -1070,7 +1133,29 @@ int32_t sceUsbdHandleEventsTimeout_hook(SceUsbdTimeval* tv) {
 }
 
 int32_t sceUsbdHandleEventsLocked_hook(SceUsbdTimeval* tv) {
+    if (!g_loggedFirstHandleEvents) {
+        g_loggedFirstHandleEvents = true;
+        LogPrintf("First sceUsbdHandleEventsLocked() call\n");
+    }
     return sceUsbdHandleEventsTimeout_hook(tv);
+}
+
+int32_t sceUsbdWaitForEvent_hook(SceUsbdTimeval* tv) {
+    if (g_virtualDeviceReady) {
+        sceKernelUsleep(10000u);
+        return SCE_USBD_OK;
+    }
+    auto orig = OrigFn<int32_t (*)(SceUsbdTimeval*)>(kHook_sceUsbdWaitForEvent);
+    return orig ? orig(tv) : SCE_USBD_OK;
+}
+
+void* VirtualCallbackThreadMain(void* /*arg*/) {
+    LogPrintf("Virtual USB callback dispatch thread started\n");
+    while (g_cbThreadRunning) {
+        ProcessVirtualEvents(20000u);
+    }
+    LogPrintf("Virtual USB callback dispatch thread exiting\n");
+    return nullptr;
 }
 
 // -----------------------------------------------------------------------------
@@ -1163,6 +1248,15 @@ bool HookUsbdModule(int32_t usbdHandle) {
                            (g_hooks[kHook_sceUsbdSubmitTransfer].active || g_hooks[kHook_sceUsbdInterruptTransfer].active);
     g_virtualDeviceReady = g_usbdHooksInstalled;
     if (g_usbdHooksInstalled) {
+        if (!g_cbThreadStarted) {
+            g_cbThreadRunning = true;
+            if (scePthreadCreate(&g_cbThread, nullptr, VirtualCallbackThreadMain, nullptr, "ltp_usb_cb") == 0) {
+                g_cbThreadStarted = true;
+            } else {
+                g_cbThreadRunning = false;
+                LogPrintf("ERROR: failed to spawn virtual USB callback thread\n");
+            }
+        }
         NotifyUser("LegoToypad PS4: USB hooked (%d/%d)", hookedCount, kHookCount);
     } else {
         NotifyUser("LegoToypad PS4: USB hooks incomplete (%d)", hookedCount);
@@ -1176,14 +1270,13 @@ void* UsbdWatcherThreadMain(void* /*arg*/) {
     while (g_watcherRunning && !g_usbdHooksInstalled) {
         int32_t usbdHandle = -1;
         if (FindLoadedModuleHandle("Usbd", &usbdHandle, false)) {
-            LogPrintf("Watcher detected libSceUsbd (handle=%d) after %d ms!\n", usbdHandle, ticks * 50);
+            LogPrintf("Watcher detected libSceUsbd (handle=%d) after %d ms!\n", usbdHandle, ticks * 5);
             HookUsbdModule(usbdHandle);
             break;
         }
-        sceKernelUsleep(50000u); // 50 ms
+        sceKernelUsleep(5000u); // 5 ms
         ++ticks;
-        if (ticks == 200) {
-            // After 10 seconds, dump loaded modules once to help diagnose if it has a different name.
+        if (ticks == 2000) {
             LogPrintf("Watcher: libSceUsbd still not loaded after 10s, dumping modules:\n");
             FindLoadedModuleHandle("Usbd", &usbdHandle, true);
         }
@@ -1222,12 +1315,17 @@ bool InstallUsbdHooks() {
 void RemoveUsbdHooks() {
     g_virtualDeviceReady = false;
     g_watcherRunning = false;
+    g_cbThreadRunning = false;
+    GetToypad().WakeReaders();
+
     if (g_watcherStarted) {
         scePthreadJoin(g_watcherThread, nullptr);
         g_watcherStarted = false;
     }
-
-    GetToypad().WakeReaders();
+    if (g_cbThreadStarted) {
+        scePthreadJoin(g_cbThread, nullptr);
+        g_cbThreadStarted = false;
+    }
 
     for (int i = kHookCount - 1; i >= 0; --i) {
         if (g_hooks[i].active && g_hooks[i].target && g_hooks[i].copiedLen > 0) {

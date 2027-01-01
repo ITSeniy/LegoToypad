@@ -20,7 +20,7 @@ extern "C" {
 attr_public const char* g_pluginName = "legotoypad_ps4";
 attr_public const char* g_pluginDesc = "LEGO Dimensions virtual Toypad (libSceUsbd + TCP listener)";
 attr_public const char* g_pluginAuth = "LegoToypad";
-attr_public uint32_t    g_pluginVersion = 0x00000104; // 1.04
+attr_public uint32_t    g_pluginVersion = 0x00000105; // 1.05
 
 } // extern "C"
 
@@ -59,7 +59,7 @@ int32_t attr_public plugin_load(int32_t argc, const char* argv[]) {
 
     LogInit();
     LogPrintf("========================================\n");
-    LogPrintf("%s v0x%08x (build 6) loading...\n", g_pluginName, g_pluginVersion);
+    LogPrintf("%s v0x%08x (build 7) loading...\n", g_pluginName, g_pluginVersion);
 
     LogPrintf("Step 1: Initializing Toypad state...\n");
     LegoToypadPS4::GetToypad().Init();
