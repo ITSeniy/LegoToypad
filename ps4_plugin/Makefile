@@ -23,7 +23,7 @@ COMMON_FLAGS := --target=x86_64-pc-freebsd12-elf -fPIC -O2 -Wall -Wextra \
 
 CFLAGS       := $(COMMON_FLAGS) -funwind-tables -c
 CXXFLAGS     := $(COMMON_FLAGS) -std=c++17 -fno-exceptions -fno-rtti -fno-threadsafe-statics -c
-LDFLAGS      := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x -e _init \
+LDFLAGS      := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x -e _init --eh-frame-hdr \
                 -L$(TOOLCHAIN)/lib -L$(GH_SDK) $(LIBS)
 
 CPPFILES     := $(wildcard $(PROJDIR)/*.cpp)

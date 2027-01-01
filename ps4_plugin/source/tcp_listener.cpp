@@ -235,6 +235,12 @@ void HandleClient(int clientFd) {
 }
 
 void* ListenerThreadMain(void* /*arg*/) {
+    // Let the game finish early libc _init_env boot before opening sockets or toasts.
+    sceKernelUsleep(1000000u);
+    if (!g_running) {
+        return nullptr;
+    }
+
     const int serverFd = socket(AF_INET, SOCK_STREAM, 0);
     if (serverFd < 0) {
         LogPrintf("TCP listener: socket() failed (ret=%d)\n", serverFd);

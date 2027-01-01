@@ -113,7 +113,7 @@ void DimensionsToypad::Init() {
     m_isAwake = false;
     m_queryQueue.Clear();
     m_eventQueue.Clear();
-    m_auxRng = static_cast<uint32_t>(sceKernelReadTsc() ^ 0xA5A55A5Au);
+    m_auxRng = static_cast<uint32_t>(sceKernelGetProcessTime() ^ 0xA5A55A5Au);
     if (m_auxRng == 0) {
         m_auxRng = 0x13579BDFu;
     }

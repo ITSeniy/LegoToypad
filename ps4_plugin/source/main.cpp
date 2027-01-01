@@ -63,30 +63,35 @@ int32_t attr_public plugin_load(int32_t argc, const char* argv[]) {
               g_pluginName, g_pluginVersion, sys_sdk_version());
 
     struct proc_info info{};
-    if (sys_sdk_proc_info(&info) == 0) {
+    const int procRet = sys_sdk_proc_info(&info);
+    if (procRet == 0) {
         LogPrintf("Process: pid=%d name=%s titleid=%s ver=%s base=0x%lx\n",
                   info.pid, info.name, info.titleid, info.version,
                   static_cast<unsigned long>(info.base_address));
+    } else {
+        LogPrintf("sys_sdk_proc_info returned %d\n", procRet);
     }
 
+    LogPrintf("Initializing Toypad state...\n");
     LegoToypadPS4::GetToypad().Init();
 
+    LogPrintf("Installing USB hooks...\n");
     if (!LegoToypadPS4::InstallUsbdHooks()) {
         LogPrintf("ERROR: failed to install libSceUsbd hooks\n");
-        NotifyUser("LegoToypad PS4: USB hook failed (see debug.log)");
         LegoToypadPS4::GetToypad().Shutdown();
         return -1;
     }
 
     const uint16_t port = ReadConfiguredPort();
+    LogPrintf("Starting TCP listener on port %u...\n", port);
     if (!LegoToypadPS4::StartTcpListener(port)) {
         LogPrintf("ERROR: failed to start TCP listener on port %u\n", port);
-        NotifyUser("LegoToypad PS4: TCP listener failed");
         LegoToypadPS4::RemoveUsbdHooks();
         LegoToypadPS4::GetToypad().Shutdown();
         return -1;
     }
 
+    LogPrintf("plugin_load completed successfully\n");
     return 0;
 }
 

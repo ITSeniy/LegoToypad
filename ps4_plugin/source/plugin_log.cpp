@@ -61,6 +61,7 @@ void LogPrintf(const char* fmt, ...) {
         scePthreadMutexLock(&g_logMutex);
         if (g_logFd >= 0) {
             sceKernelWrite(g_logFd, buf, static_cast<size_t>(len));
+            sceKernelFsync(g_logFd);
         }
         scePthreadMutexUnlock(&g_logMutex);
     }
